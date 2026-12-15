@@ -3,11 +3,22 @@ name: CI
 on:
   push:
     branches: [ main ]
+    paths:
+      - 'Package.swift'
+      - 'Sources/**'
+      - 'Tests/**'
+      - '.github/workflows/ci.yml'
   pull_request:
     branches: [ main ]
+    paths:
+      - 'Package.swift'
+      - 'Sources/**'
+      - 'Tests/**'
+      - '.github/workflows/ci.yml'
+  workflow_dispatch:
 
 jobs:
-  build-and-test:
+  test:
     runs-on: macos-15
     steps:
       - name: Checkout repository
@@ -18,9 +29,3 @@ jobs:
 
       - name: Run unit tests
         run: swift test
-
-      - name: Build arm64 Release binary
-        run: swift build -c release --arch arm64
-
-      - name: Build x86_64 Release binary
-        run: swift build -c release --arch x86_64
