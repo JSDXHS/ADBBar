@@ -11,9 +11,10 @@ RUN_AFTER_BUILD=false
 INSTALL_TO_APPLICATIONS=false
 BUILD_DMG=false
 BUILD_UNIVERSAL=false
+TARGET_ARCH=""
 
-for arg in "$@"; do
-  case "$arg" in
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --run)
       RUN_AFTER_BUILD=true
       ;;
@@ -26,12 +27,34 @@ for arg in "$@"; do
     --universal)
       BUILD_UNIVERSAL=true
       ;;
+    --arch)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: --arch requires a value (arm64 or x86_64)" >&2
+        exit 1
+      fi
+      TARGET_ARCH="$2"
+      shift
+      ;;
+    --arch=*)
+      TARGET_ARCH="${1#*=}"
+      ;;
     *)
-      echo "Usage: ./scripts/build_app.sh [--universal] [--install] [--run] [--dmg]" >&2
+      echo "Usage: ./scripts/build_app.sh [--arch arm64|x86_64] [--universal] [--install] [--run] [--dmg]" >&2
       exit 1
       ;;
   esac
+  shift
 done
+
+if [[ "$BUILD_UNIVERSAL" == true && -n "$TARGET_ARCH" ]]; then
+  echo "Error: --universal and --arch cannot be used together" >&2
+  exit 1
+fi
+
+if [[ -n "$TARGET_ARCH" && "$TARGET_ARCH" != "arm64" && "$TARGET_ARCH" != "x86_64" ]]; then
+  echo "Error: unsupported arch '$TARGET_ARCH' (expected arm64 or x86_64)" >&2
+  exit 1
+fi
 
 BUILD_ARCH_FLAGS=()
 DMG_SUFFIX=""
@@ -39,14 +62,18 @@ if [[ "$BUILD_UNIVERSAL" == true ]]; then
   BUILD_ARCH_FLAGS=(--arch arm64 --arch x86_64)
   DMG_SUFFIX="-universal"
   echo "==> 1. Compiling ADBBar (release, universal arm64 + x86_64)..."
+elif [[ -n "$TARGET_ARCH" ]]; then
+  BUILD_ARCH_FLAGS=(--arch "$TARGET_ARCH")
+  DMG_SUFFIX="-${TARGET_ARCH}"
+  echo "==> 1. Compiling ADBBar (release, ${TARGET_ARCH})..."
 else
   echo "==> 1. Compiling ADBBar (release)..."
 fi
 
 swift build -c release "${BUILD_ARCH_FLAGS[@]}"
 
-# GOTCHA: SwiftPM 在使用 `--arch arm64 --arch x86_64` 时产物位于 apple/Products/Release，
-# 查询 `--show-bin-path` 时必须携带一致的架构参数才能定位到合并后的可执行文件。
+# GOTCHA: SwiftPM 指定 `--arch`（尤其双架构）时产物目录不同，
+# 查询 `--show-bin-path` 时必须携带一致的架构参数才能定位到目标可执行文件。
 BIN_DIR="$(swift build -c release "${BUILD_ARCH_FLAGS[@]}" --show-bin-path)"
 EXECUTABLE="$BIN_DIR/ADBBar"
 if [[ ! -f "$EXECUTABLE" ]]; then

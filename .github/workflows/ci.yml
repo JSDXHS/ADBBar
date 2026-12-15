@@ -8,7 +8,7 @@ on:
 
 jobs:
   build-and-test:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -19,5 +19,8 @@ jobs:
       - name: Run unit tests
         run: swift test
 
-      - name: Build Universal Release binary
-        run: swift build -c release --arch arm64 --arch x86_64
+      - name: Build arm64 Release binary
+        run: swift build -c release --arch arm64
+
+      - name: Build x86_64 Release binary
+        run: swift build -c release --arch x86_64

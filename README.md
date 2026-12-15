@@ -31,7 +31,9 @@ A lightweight, native macOS menu bar utility for Android device management, drag
 
 ### 1. Download Release DMG
 
-1. Download the latest `ADBBar-x.y.z-universal.dmg` from [GitHub Releases](https://github.com/JSDXHS/ADBBar/releases).
+1. Download the build for your Mac from [GitHub Releases](https://github.com/JSDXHS/ADBBar/releases):
+   - Apple Silicon (M1/M2/M3/M4): `ADBBar-x.y.z-arm64.dmg`
+   - Intel Mac: `ADBBar-x.y.z-x86_64.dmg`
 2. Open the DMG and drag `ADBBar.app` into `/Applications`.
 
 > [!IMPORTANT]
@@ -54,8 +56,10 @@ swift test
 # Run directly from SwiftPM
 swift run ADBBar
 
-# Build Universal .app & DMG, or install directly to /Applications
+# Build per-architecture DMG (arm64 / x86_64), Universal DMG, or install to /Applications
 chmod +x scripts/build_app.sh
+./scripts/build_app.sh --arch arm64 --dmg
+./scripts/build_app.sh --arch x86_64 --dmg
 ./scripts/build_app.sh --universal --dmg
 ./scripts/build_app.sh --install --run
 ```

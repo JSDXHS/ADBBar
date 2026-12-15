@@ -31,7 +31,9 @@
 
 ### 1. 下载正式版 DMG
 
-1. 前往 [GitHub Releases](https://github.com/JSDXHS/ADBBar/releases) 下载最新的 `ADBBar-x.y.z-universal.dmg`。
+1. 前往 [GitHub Releases](https://github.com/JSDXHS/ADBBar/releases) 按 Mac 芯片架构下载对应安装包：
+   - Apple Silicon（M1/M2/M3/M4）：`ADBBar-x.y.z-arm64.dmg`
+   - Intel Mac：`ADBBar-x.y.z-x86_64.dmg`
 2. 打开 DMG 后将 `ADBBar.app` 拖入「应用程序（`/Applications`）」。
 
 > [!IMPORTANT]
@@ -54,8 +56,10 @@ swift test
 # 直接通过 SwiftPM 启动调试
 swift run ADBBar
 
-# 打包通用架构（arm64 + x86_64）DMG，或安装到 /Applications 并运行
+# 分架构打包 DMG（arm64 / x86_64）、通用架构 DMG，或直接安装到 /Applications 并运行
 chmod +x scripts/build_app.sh
+./scripts/build_app.sh --arch arm64 --dmg
+./scripts/build_app.sh --arch x86_64 --dmg
 ./scripts/build_app.sh --universal --dmg
 ./scripts/build_app.sh --install --run
 ```
