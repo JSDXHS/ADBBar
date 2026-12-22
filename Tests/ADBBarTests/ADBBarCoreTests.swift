@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import ADBBarCore
 
@@ -490,6 +491,30 @@ final class ADBBarCoreTests: XCTestCase {
 
         state.clearWirelessIPHistory()
         XCTAssertTrue(state.wirelessIPHistory.isEmpty)
+    }
+
+    func testScreenshotPasteboardWritesExactlyOneImage() {
+        let pb = NSPasteboard.withUniqueName()
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02])
+
+        ADBService.writeScreenshotToPasteboard(png, pasteboard: pb)
+
+        XCTAssertEqual(pb.data(forType: .png), png)
+        // WHY: AppKit 会为 png 声明 tiff 别名，但只要不写入真实 tiff 数据，
+        // 剪贴板里就只有一张图；writeObjects([NSImage]) 会写入真实 tiff 导致显示两张。
+        XCTAssertTrue(pb.data(forType: .tiff)?.isEmpty ?? true, "不应写入第二张（tiff）图片")
+    }
+
+    func testScreenshotPasteboardReplacesPreviousContent() {
+        let pb = NSPasteboard.withUniqueName()
+        pb.clearContents()
+        pb.setString("旧内容", forType: .string)
+
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xFF])
+        ADBService.writeScreenshotToPasteboard(png, pasteboard: pb)
+
+        XCTAssertNil(pb.string(forType: .string), "旧的剪贴板内容应被清除")
+        XCTAssertEqual(pb.data(forType: .png), png)
     }
 }
 

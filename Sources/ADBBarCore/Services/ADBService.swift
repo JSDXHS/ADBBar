@@ -513,16 +513,22 @@ public enum ADBService {
         if copyToClipboard {
             let pngData = result.stdoutData
             await MainActor.run {
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setData(pngData, forType: .png)
-                if let image = NSImage(data: pngData) {
-                    pb.writeObjects([image])
-                }
+                Self.writeScreenshotToPasteboard(pngData, pasteboard: .general)
             }
         }
 
         return fileURL
+    }
+
+    /// WHY: 只放一份 PNG。`writeObjects([NSImage])` 会把图片写成 tiff + png 多种
+    /// representation，剪贴板查看器据此显示成两张图；直接用 `setData(.png)` 也会被
+    /// AppKit 自动桥接出 tiff。用 `NSPasteboardItem` 只声明 `.png` 一种类型，
+    /// 才能确保剪贴板里始终只有一张图片。兼容绝大多数粘贴目标。
+    public static func writeScreenshotToPasteboard(_ pngData: Data, pasteboard: NSPasteboard) {
+        let item = NSPasteboardItem()
+        item.setData(pngData, forType: .png)
+        pasteboard.clearContents()
+        pasteboard.writeObjects([item])
     }
 
     public static func getForegroundActivity(adbPath: String, serial: String) async throws -> String {
