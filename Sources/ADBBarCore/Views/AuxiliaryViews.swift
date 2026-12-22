@@ -2,45 +2,180 @@ import SwiftUI
 
 public struct WirelessConnectBar: View {
     @Bindable var appState: AppState
+    @State private var showIPHistory = false
+    @FocusState private var isInputFocused: Bool
+    /// 回填地址后重新聚焦时，抑制历史列表再次自动弹出。
+    @State private var suppressHistoryOpen = false
 
     public init(appState: AppState) {
         self.appState = appState
     }
 
     public var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "wifi")
-                .font(.system(size: 12))
-                .foregroundStyle(.teal)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "wifi")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.teal)
 
-            TextField("输入 IP 或 IP:端口（默认 5555）", text: $appState.wirelessInputAddress)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 11.5))
-                .onSubmit {
+                TextField("输入 IP 或 IP:端口（默认 5555）", text: $appState.wirelessInputAddress)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11.5))
+                    .focused($isInputFocused)
+                    // WHY: 不能用 onTapGesture——它会抢占 TextField 鼠标事件导致无法点击定位/粘贴(Cmd+V)。
+                    // simultaneousGesture 与原生手势并存，既能弹出历史又不破坏编辑。
+                    .simultaneousGesture(TapGesture().onEnded { showIPHistory = true })
+                    .onChange(of: isInputFocused) { _, focused in
+                        if focused && !suppressHistoryOpen {
+                            showIPHistory = true
+                        }
+                        suppressHistoryOpen = false
+                    }
+                    .onSubmit {
+                        showIPHistory = false
+                        appState.connectWirelessManually()
+                    }
+
+                Button {
+                    showIPHistory = false
                     appState.connectWirelessManually()
+                } label: {
+                    if appState.isConnectingWireless {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text("连接")
+                            .font(.system(size: 11, weight: .medium))
+                    }
                 }
-
-            Button {
-                appState.connectWirelessManually()
-            } label: {
-                if appState.isConnectingWireless {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Text("连接")
-                        .font(.system(size: 11, weight: .medium))
-                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(appState.isConnectingWireless)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .disabled(appState.isConnectingWireless)
+            .padding(8)
+            .background(Color.teal.opacity(0.08))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.teal.opacity(0.25), lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            // WHY: 面板本身是 NSPanel，内部再弹 SwiftUI popover 在 macOS 上无法显示，
+            // 因此历史列表作为内联内容展开，面板高度由 hostingView.onLayout 自动自适应。
+            if showIPHistory {
+                ipHistoryList
+            }
         }
-        .padding(8)
-        .background(Color.teal.opacity(0.08))
+    }
+
+    private var ipHistoryList: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.teal)
+                Text("历史无线设备")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Spacer()
+                if !appState.wirelessIPHistory.isEmpty {
+                    Button("清空") {
+                        appState.clearWirelessIPHistory()
+                    }
+                    .controlSize(.mini)
+                }
+                Button {
+                    showIPHistory = false
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .buttonStyle(.plain)
+                .help("收起历史列表")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+
+            Divider()
+
+            if appState.wirelessIPHistory.isEmpty {
+                Text("暂无历史连接记录，连接成功后会自动保存")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 14)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(appState.wirelessIPHistory, id: \.self) { address in
+                            ipHistoryRow(address)
+                        }
+                    }
+                }
+                .frame(maxHeight: 200)
+            }
+        }
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(Color.teal.opacity(0.25), lineWidth: 1)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func ipHistoryRow(_ address: String) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                fillInput(with: address)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "network")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Text(address)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+                .padding(.vertical, 7)
+                .padding(.leading, 10)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                appState.copyToClipboard(address, label: "IP 地址")
+            } label: {
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("复制 IP 到剪贴板")
+        }
+        .padding(.trailing, 4)
+        .contextMenu {
+            Button("填入输入框") {
+                fillInput(with: address)
+            }
+            Button("复制 IP 地址") {
+                appState.copyToClipboard(address, label: "IP 地址")
+            }
+            Button("从历史中移除") {
+                appState.removeWirelessIP(address)
+            }
+        }
+    }
+
+    /// 点击历史项：把地址写入输入框并聚焦光标，确保绑定值立即生效且可见。
+    private func fillInput(with address: String) {
+        showIPHistory = false
+        // WHY: 通过 AppState 转发属性写入 DeviceStore 的绑定源；@MainActor 保证主线程更新。
+        appState.wirelessInputAddress = address
+        // 回填后重新聚焦，抑制 onChange 再次弹出历史列表。
+        suppressHistoryOpen = true
+        isInputFocused = true
     }
 }
 

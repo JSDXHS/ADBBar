@@ -430,6 +430,67 @@ final class ADBBarCoreTests: XCTestCase {
         xml.append(elemChunk)
         return xml
     }
+
+    // MARK: - 无线 IP 历史
+
+    func testAppendingWirelessIPHistoryDedupesAndMovesLatestToFront() {
+        let history = ["192.168.1.10:5555", "192.168.1.20:5555"]
+        let updated = AppSettings.appendingWirelessIPHistory(history, address: "192.168.1.10:5555")
+        XCTAssertEqual(updated, ["192.168.1.10:5555", "192.168.1.20:5555"])
+    }
+
+    func testAppendingWirelessIPHistoryTrimsAndSkipsEmpty() {
+        XCTAssertEqual(
+            AppSettings.appendingWirelessIPHistory([], address: "  192.168.1.30:5555  "),
+            ["192.168.1.30:5555"]
+        )
+        XCTAssertEqual(AppSettings.appendingWirelessIPHistory(["a"], address: "   "), ["a"])
+    }
+
+    func testAppendingWirelessIPHistoryRespectsLimit() {
+        var history: [String] = []
+        for i in 0..<15 {
+            history = AppSettings.appendingWirelessIPHistory(history, address: "192.168.1.\(i):5555", limit: 5)
+        }
+        XCTAssertEqual(history.count, 5)
+        XCTAssertEqual(history.first, "192.168.1.14:5555")
+        XCTAssertEqual(history.last, "192.168.1.10:5555")
+    }
+
+    func testAppSettingsDecodesLegacyPayloadWithoutWirelessIPHistory() throws {
+        let legacyJSON = """
+        {"customAdbPath":"","pushDestination":"/sdcard/Download/","enableNotifications":true}
+        """
+        let settings = try JSONDecoder().decode(AppSettings.self, from: Data(legacyJSON.utf8))
+        XCTAssertTrue(settings.wirelessIPHistory.isEmpty)
+    }
+
+    func testAppSettingsRoundTripsWirelessIPHistory() throws {
+        let settings = AppSettings(wirelessIPHistory: ["192.168.1.5:5555", "10.0.0.2:5555"])
+        let data = try JSONEncoder().encode(settings)
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: data)
+        XCTAssertEqual(decoded.wirelessIPHistory, ["192.168.1.5:5555", "10.0.0.2:5555"])
+    }
+
+    @MainActor
+    func testAppStateRemembersAndClearsWirelessIPHistory() {
+        let state = AppState(
+            initialSettings: AppSettings(enableNotifications: false),
+            resolveInitialBinariesSynchronously: false,
+            persistSettings: { _ in }
+        )
+
+        state.rememberWirelessIP("192.168.1.7:5555")
+        state.rememberWirelessIP("192.168.1.8:5555")
+        state.rememberWirelessIP("192.168.1.7:5555")
+        XCTAssertEqual(state.wirelessIPHistory, ["192.168.1.7:5555", "192.168.1.8:5555"])
+
+        state.removeWirelessIP("192.168.1.7:5555")
+        XCTAssertEqual(state.wirelessIPHistory, ["192.168.1.8:5555"])
+
+        state.clearWirelessIPHistory()
+        XCTAssertTrue(state.wirelessIPHistory.isEmpty)
+    }
 }
 
 private extension Data {

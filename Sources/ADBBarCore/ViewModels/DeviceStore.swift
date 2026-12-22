@@ -22,6 +22,8 @@ public final class DeviceStore {
     private let scrcpyPathProvider: () -> String?
     private let ensureBinariesResolved: () async -> Void
     private let showToast: (ToastMessage.Style, String, String?, URL?) -> Void
+    /// 无线连接成功后回调，用于记录历史 IP（由 AppState 注入持久化）。
+    private let onWirelessConnected: (String) -> Void
 
     private var tracker: ADBTracker?
     private var refreshTask: Task<Void, Never>?
@@ -37,13 +39,15 @@ public final class DeviceStore {
         adbPathProvider: @escaping () -> String?,
         scrcpyPathProvider: @escaping () -> String?,
         ensureBinariesResolved: @escaping () async -> Void,
-        showToast: @escaping (ToastMessage.Style, String, String?, URL?) -> Void
+        showToast: @escaping (ToastMessage.Style, String, String?, URL?) -> Void,
+        onWirelessConnected: @escaping (String) -> Void = { _ in }
     ) {
         self.adbClient = adbClient
         self.adbPathProvider = adbPathProvider
         self.scrcpyPathProvider = scrcpyPathProvider
         self.ensureBinariesResolved = ensureBinariesResolved
         self.showToast = showToast
+        self.onWirelessConnected = onWirelessConnected
     }
 
     public func start(startTracker: Bool = true) {
@@ -263,6 +267,7 @@ public final class DeviceStore {
                     ipAddress: ip,
                     port: 5555
                 )
+                self.onWirelessConnected(target)
                 self.showToast(.success, "无线连接成功：\(target)，现在可安全拔掉数据线", nil, nil)
                 self.refreshDevices(forceDetails: true)
             } catch {
@@ -288,6 +293,7 @@ public final class DeviceStore {
             defer { self.isConnectingWireless = false }
             do {
                 let connectedTarget = try await client.connectWireless(adbPath: adbPath, address: address)
+                self.onWirelessConnected(connectedTarget)
                 self.wirelessInputAddress = ""
                 self.showWirelessBar = false
                 self.showToast(.success, "已连接无线设备：\(connectedTarget)", nil, nil)

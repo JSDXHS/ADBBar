@@ -42,6 +42,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var enableNotifications: Bool
     public var installOptions: InstallOptions
     public var recordingOptions: ScreenRecordingOptions
+    /// 无线连接成功过的设备地址，最新使用的排在最前，最多保留 `wirelessIPHistoryLimit` 条。
+    public var wirelessIPHistory: [String]
+
+    public static let wirelessIPHistoryLimit = 10
 
     public init(
         customAdbPath: String = "",
@@ -53,7 +57,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         showDeviceCountInMenuBar: Bool = true,
         enableNotifications: Bool = true,
         installOptions: InstallOptions = InstallOptions(),
-        recordingOptions: ScreenRecordingOptions = ScreenRecordingOptions()
+        recordingOptions: ScreenRecordingOptions = ScreenRecordingOptions(),
+        wirelessIPHistory: [String] = []
     ) {
         self.customAdbPath = customAdbPath
         self.customScrcpyPath = customScrcpyPath
@@ -65,6 +70,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.enableNotifications = enableNotifications
         self.installOptions = installOptions
         self.recordingOptions = recordingOptions
+        self.wirelessIPHistory = wirelessIPHistory
     }
 
     enum CodingKeys: String, CodingKey {
@@ -78,6 +84,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case enableNotifications
         case installOptions
         case recordingOptions
+        case wirelessIPHistory
     }
 
     public init(from decoder: Decoder) throws {
@@ -95,6 +102,25 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.enableNotifications = try container.decodeIfPresent(Bool.self, forKey: .enableNotifications) ?? true
         self.installOptions = try container.decodeIfPresent(InstallOptions.self, forKey: .installOptions) ?? InstallOptions()
         self.recordingOptions = try container.decodeIfPresent(ScreenRecordingOptions.self, forKey: .recordingOptions) ?? ScreenRecordingOptions()
+        self.wirelessIPHistory = try container.decodeIfPresent([String].self, forKey: .wirelessIPHistory) ?? []
+    }
+
+    /// 纯函数：把一次成功连接的地址并入历史。去除首尾空白、去重（最新在前）、限制条数。
+    /// - Parameters:
+    ///   - history: 现有历史
+    ///   - address: 本次连接目标（IP 或 IP:端口）
+    ///   - limit: 最多保留条数
+    /// - Returns: 更新后的历史数组
+    public static func appendingWirelessIPHistory(
+        _ history: [String],
+        address: String,
+        limit: Int = wirelessIPHistoryLimit
+    ) -> [String] {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, limit > 0 else { return history }
+        var result = history.filter { $0 != trimmed }
+        result.insert(trimmed, at: 0)
+        return Array(result.prefix(limit))
     }
 
     public static var defaultScreenshotDirectory: String {
