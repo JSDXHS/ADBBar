@@ -103,6 +103,12 @@ public final class AppState {
     }
     public var isConnectingWireless: Bool { deviceStore.isConnectingWireless }
 
+    /// 无线连接成功过的设备地址，最新在前（持久化到 AppSettings）。
+    public var wirelessIPHistory: [String] {
+        get { settings.wirelessIPHistory }
+        set { settings.wirelessIPHistory = newValue }
+    }
+
     public var deviceTasks: [String: TransferTask] { transferCoordinator.deviceTasks }
     public var activeTaskCount: Int { transferCoordinator.activeTaskCount }
     public var history: [HistoryRecord] { transferCoordinator.history }
@@ -154,6 +160,9 @@ public final class AppState {
             },
             showToast: { style, text, actionTitle, actionURL in
                 weakSelf?.showToast(style, text, actionTitle: actionTitle, actionURL: actionURL)
+            },
+            onWirelessConnected: { address in
+                weakSelf?.rememberWirelessIP(address)
             }
         )
 
@@ -443,6 +452,22 @@ public final class AppState {
 
     public func connectWirelessManually() {
         deviceStore.connectWirelessManually()
+    }
+
+    /// 记录一次成功连接的无线地址（去重、最新在前、限长），写入 AppSettings 自动持久化。
+    public func rememberWirelessIP(_ address: String) {
+        settings.wirelessIPHistory = AppSettings.appendingWirelessIPHistory(
+            settings.wirelessIPHistory,
+            address: address
+        )
+    }
+
+    public func clearWirelessIPHistory() {
+        settings.wirelessIPHistory = []
+    }
+
+    public func removeWirelessIP(_ address: String) {
+        settings.wirelessIPHistory.removeAll { $0 == address }
     }
 
     public func disconnectWireless(device: ADBDevice) {
