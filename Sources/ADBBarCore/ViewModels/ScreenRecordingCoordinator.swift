@@ -29,6 +29,7 @@ public final class ScreenRecordingCoordinator {
 
     private let recorder: any ScreenRecorderProtocol
     private let adbPathProvider: () -> String?
+    private let scrcpyPathProvider: () -> String?
     private let settingsProvider: () -> AppSettings
     private let showToast: (ToastMessage.Style, String, String?, URL?) -> Void
 
@@ -39,11 +40,13 @@ public final class ScreenRecordingCoordinator {
     public init(
         recorder: any ScreenRecorderProtocol,
         adbPathProvider: @escaping () -> String?,
+        scrcpyPathProvider: @escaping () -> String? = { nil },
         settingsProvider: @escaping () -> AppSettings,
         showToast: @escaping (ToastMessage.Style, String, String?, URL?) -> Void
     ) {
         self.recorder = recorder
         self.adbPathProvider = adbPathProvider
+        self.scrcpyPathProvider = scrcpyPathProvider
         self.settingsProvider = settingsProvider
         self.showToast = showToast
     }
@@ -90,6 +93,7 @@ public final class ScreenRecordingCoordinator {
         )
 
         recordingStartTasks[serial]?.cancel()
+        let scrcpyPath = scrcpyPathProvider()
         let recorder = self.recorder
         let startTask = Task { [weak self] in
             guard let self else { return }
@@ -99,10 +103,16 @@ public final class ScreenRecordingCoordinator {
             do {
                 let session = try await recorder.startSession(
                     adbPath: adbPath,
+                    scrcpyPath: scrcpyPath,
                     serial: serial,
                     deviceResolution: device.resolution,
                     apiLevel: apiInt,
                     options: options,
+                    onFallbackNotice: { [weak self] notice in
+                        Task { @MainActor [weak self] in
+                            self?.showToast(.info, notice, nil, nil)
+                        }
+                    },
                     onUnexpectedExit: { [weak self] exitCode, output in
                         Task { @MainActor [weak self] in
                             self?.handleRecordingUnexpectedExit(
@@ -127,7 +137,8 @@ public final class ScreenRecordingCoordinator {
                 self.recordingSessions[serial] = session
                 self.recordingTickNow = Date()
                 var updated = current
-                updated.phase = .recording(startedAt: Date(), maxDuration: maxDuration)
+                let effectiveMaxDuration = session.disablesAutoTimeLimit ? nil : maxDuration
+                updated.phase = .recording(startedAt: Date(), maxDuration: effectiveMaxDuration)
                 self.deviceRecordings[serial] = updated
                 self.syncRecordingTimer()
             } catch is CancellationError {
@@ -323,7 +334,7 @@ public final class ScreenRecordingCoordinator {
         }
 
         recordingSessions.removeValue(forKey: serial)
-        let friendly = ScreenRecorderService.translateRecordingError(output, exitCode: exitCode)
+        let friendly = session.translateUnexpectedExitError(output, exitCode: exitCode)
         current.phase = .failed(message: friendly, rawOutput: output)
         deviceRecordings[serial] = current
         syncRecordingTimer()

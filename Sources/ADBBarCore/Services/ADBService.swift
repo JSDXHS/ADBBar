@@ -234,6 +234,8 @@ public enum ADBService {
 
     // MARK: - 安装与推送
 
+    static let grantPermissionsFallbackNotice = "设备不支持 -g 自动授权，正在去掉 -g 重试安装..."
+
     public static func installAPK(
         adbPath: String,
         serial: String,
@@ -245,12 +247,38 @@ public enum ADBService {
         args.append(contentsOf: options.adbFlags)
         args.append(apkURL.path)
 
-        return try await ProcessRunner.run(
+        let result = try await ProcessRunner.run(
             executablePath: adbPath,
             arguments: args,
             timeout: 300,
             onOutputLine: onProgressLine
         )
+
+        // WHY: 部分厂商 ROM（如小米未开启「USB 调试（安全设置）」）禁止 shell 使用 -g 标志，
+        // 会抛出 INSTALL_GRANT_RUNTIME_PERMISSIONS 的 SecurityException；此处自动去掉 -g 降级重试，避免安装直接失败。
+        if !result.isSuccess,
+           options.grantPermissions,
+           isGrantPermissionsDeniedError(result.combinedOutput) {
+            onProgressLine(grantPermissionsFallbackNotice)
+            var fallbackOptions = options
+            fallbackOptions.grantPermissions = false
+            var retryArgs = ["-s", serial, "install"]
+            retryArgs.append(contentsOf: fallbackOptions.adbFlags)
+            retryArgs.append(apkURL.path)
+            return try await ProcessRunner.run(
+                executablePath: adbPath,
+                arguments: retryArgs,
+                timeout: 300,
+                onOutputLine: onProgressLine
+            )
+        }
+
+        return result
+    }
+
+    static func isGrantPermissionsDeniedError(_ output: String) -> Bool {
+        output.contains("INSTALL_GRANT_RUNTIME_PERMISSIONS")
+            || output.contains("INSTALL_GRANT_ALL_REQUESTED_PERMISSIONS")
     }
 
     public static func pushFile(
@@ -492,9 +520,10 @@ public enum ADBService {
             throw ADBServiceError.commandFailed(err)
         }
 
-        // PNG 文件魔数校验，避免设备端把错误文本写进 stdout 当成图片保存
-        let pngSignature = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-        guard result.stdoutData.starts(with: pngSignature) else {
+        // GOTCHA: 多屏/折叠屏设备执行 `adb exec-out screencap -p` 时，设备端会把
+        // `[Warning] Multiple displays were found...` 混在 stdout 头部，随后才是 PNG 字节流；
+        // 因此按 PNG 魔数定位并裁剪前缀，而非要求 stdout 必须从字节 0 开始就是 PNG。
+        guard let pngData = extractPNGData(from: result.stdoutData) else {
             let preview = String(data: result.stdoutData.prefix(200), encoding: .utf8) ?? "非 PNG 输出"
             throw ADBServiceError.commandFailed("截图失败：\(preview)")
         }
@@ -508,10 +537,9 @@ public enum ADBService {
             .replacingOccurrences(of: "/", with: "-")
         let fileName = "ADBShot_\(formatScreenshotTimestamp())_\(safeName).png"
         let fileURL = dirURL.appendingPathComponent(fileName)
-        try result.stdoutData.write(to: fileURL, options: .atomic)
+        try pngData.write(to: fileURL, options: .atomic)
 
         if copyToClipboard {
-            let pngData = result.stdoutData
             await MainActor.run {
                 Self.writeScreenshotToPasteboard(pngData, pasteboard: .general)
             }
@@ -529,6 +557,18 @@ public enum ADBService {
         item.setData(pngData, forType: .png)
         pasteboard.clearContents()
         pasteboard.writeObjects([item])
+    }
+
+    /// 从 screencap 原始输出中提取 PNG 数据，兼容多屏设备在头部输出 `[Warning] ...` 的情况。
+    static func extractPNGData(from rawData: Data) -> Data? {
+        let pngSignature = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        if rawData.starts(with: pngSignature) {
+            return rawData
+        }
+        guard let range = rawData.range(of: pngSignature) else {
+            return nil
+        }
+        return rawData.subdata(in: range.lowerBound..<rawData.endIndex)
     }
 
     public static func getForegroundActivity(adbPath: String, serial: String) async throws -> String {

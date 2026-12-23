@@ -300,6 +300,7 @@ public final class TransferCoordinator {
                 var lastInstalledPackage: String?
                 var lastInstalledVersion: String?
 
+                let didFallbackWithoutGrant = LockedBool()
                 if !apkURLs.isEmpty {
                     for (index, apkURL) in apkURLs.enumerated() {
                         try Task.checkCancellation()
@@ -328,6 +329,9 @@ public final class TransferCoordinator {
                             apkURL: apkURL,
                             options: options
                         ) { line in
+                            if line == ADBService.grantPermissionsFallbackNotice {
+                                didFallbackWithoutGrant.setTrue()
+                            }
                             Task { @MainActor [weak self] in
                                 guard let self,
                                       var task = self.deviceTasks[device.serial],
@@ -420,16 +424,17 @@ public final class TransferCoordinator {
                     }
                 }
 
+                let grantSuffix = didFallbackWithoutGrant.value ? "（设备限制，未自动授权）" : ""
                 let duration = Date().timeIntervalSince(startedAt)
                 let summary: String
                 if !apkURLs.isEmpty && !otherURLs.isEmpty {
-                    summary = "已安装 \(apkURLs.count) 个 APK 并推送 \(otherURLs.count) 个文件"
+                    summary = "已安装 \(apkURLs.count) 个 APK 并推送 \(otherURLs.count) 个文件\(grantSuffix)"
                 } else if !apkURLs.isEmpty {
                     let verSuffix = lastInstalledVersion.map { " v\($0)" } ?? ""
                     let pkgSuffix = lastInstalledPackage.map { " (\($0)\(verSuffix))" } ?? ""
                     summary = apkURLs.count == 1
-                        ? "安装成功\(pkgSuffix)"
-                        : "已成功安装 \(apkURLs.count) 个 APK"
+                        ? "安装成功\(pkgSuffix)\(grantSuffix)"
+                        : "已成功安装 \(apkURLs.count) 个 APK\(grantSuffix)"
                 } else {
                     summary = otherURLs.count == 1
                         ? "已推送到 \(pushDest)"
@@ -659,5 +664,18 @@ public final class TransferCoordinator {
         }
         persistHistory(history)
         refreshHistoryFileAvailability()
+    }
+}
+
+private final class LockedBool: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+
+    var value: Bool {
+        lock.withLock { flag }
+    }
+
+    func setTrue() {
+        lock.withLock { flag = true }
     }
 }

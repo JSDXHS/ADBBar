@@ -335,6 +335,156 @@ final class ADBBarCoreTests: XCTestCase {
         XCTAssertEqual(decoded.recordingOptions, ScreenRecordingOptions())
     }
 
+    func testExtractPNGDataHandlesMultiDisplayWarningPrefix() {
+        let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D])
+        let warningPrefix = Data("[Warning] Multiple displays were found, but no display id was specified!\n".utf8)
+
+        XCTAssertEqual(ADBService.extractPNGData(from: pngBytes), pngBytes)
+        XCTAssertEqual(ADBService.extractPNGData(from: warningPrefix + pngBytes), pngBytes)
+        XCTAssertNil(ADBService.extractPNGData(from: Data("screencap: permission denied".utf8)))
+    }
+
+    func testGrantPermissionsDeniedErrorDetectionAndTranslation() {
+        let raw = """
+        Performing Streamed Install
+        adb: failed to install /tmp/test.apk:
+        java.lang.SecurityException: You need the android.permission.INSTALL_GRANT_RUNTIME_PERMISSIONS permission to use the PackageManager.INSTALL_GRANT_ALL_REQUESTED_PERMISSIONS flag
+        """
+
+        XCTAssertTrue(ADBService.isGrantPermissionsDeniedError(raw))
+        XCTAssertFalse(ADBService.isGrantPermissionsDeniedError("INSTALL_FAILED_USER_RESTRICTED"))
+
+        let translated = ADBErrorTranslator.translateInstallError(rawOutput: raw, options: InstallOptions())
+        XCTAssertTrue(translated.friendlyMessage.contains("-g"))
+    }
+
+    func testScrcpyFallbackDetectionVersionParsingAndArguments() {
+        XCTAssertTrue(ScreenRecorderService.shouldFallbackToScrcpy(rawOutput: "Segmentation fault", exitCode: 139))
+        XCTAssertTrue(ScreenRecorderService.shouldFallbackToScrcpy(rawOutput: "sh: screenrecord: not found", exitCode: 127))
+        XCTAssertFalse(ScreenRecorderService.shouldFallbackToScrcpy(rawOutput: "No space left on device", exitCode: 1))
+
+        XCTAssertEqual(
+            ScreenRecorderService.parseScrcpyVersion(from: "scrcpy 5.1 <https://github.com/Genymobile/scrcpy>"),
+            ScrcpyVersion(major: 5, minor: 1, patch: 0)
+        )
+        XCTAssertEqual(
+            ScreenRecorderService.parseScrcpyVersion(from: "scrcpy 2.4.1"),
+            ScrcpyVersion(major: 2, minor: 4, patch: 1)
+        )
+        XCTAssertNil(ScreenRecorderService.parseScrcpyVersion(from: "unknown output"))
+        XCTAssertTrue(ScrcpyVersion(major: 2, minor: 3) < ScrcpyScreenRecordingSession.minimumSupportedVersion)
+        XCTAssertFalse(ScrcpyVersion(major: 2, minor: 4) < ScrcpyScreenRecordingSession.minimumSupportedVersion)
+
+        let options = ScreenRecordingOptions(
+            bitRate: .high,
+            resolutionScale: .percent75,
+            timeLimit: .threeMinutes,
+            showTaps: true,
+            includeBugreportInfo: false
+        )
+        let args = ScreenRecorderService.buildScrcpyRecordArguments(
+            serial: "ABC123",
+            options: options,
+            deviceResolution: "1080x2400",
+            outputPath: "/tmp/out.mp4",
+            allowTimeLimit: true
+        )
+        XCTAssertTrue(args.contains("--no-window"))
+        XCTAssertTrue(args.contains("--no-audio"))
+        XCTAssertFalse(args.contains("--no-control"))
+        XCTAssertTrue(args.contains("--record=/tmp/out.mp4"))
+        XCTAssertTrue(args.contains("--max-size=1792"))
+        XCTAssertTrue(args.contains("--video-bit-rate=8000000"))
+        XCTAssertTrue(args.contains("--time-limit=180"))
+        XCTAssertTrue(args.contains("--show-touches"))
+
+        var optionsNoTaps = options
+        optionsNoTaps.showTaps = false
+        let argsNoTaps = ScreenRecorderService.buildScrcpyRecordArguments(
+            serial: "ABC123",
+            options: optionsNoTaps,
+            deviceResolution: "1080x2400",
+            outputPath: "/tmp/out.mp4",
+            allowTimeLimit: false
+        )
+        XCTAssertTrue(argsNoTaps.contains("--no-control"))
+        XCTAssertFalse(argsNoTaps.contains("--show-touches"))
+        XCTAssertFalse(argsNoTaps.contains(where: { $0.hasPrefix("--time-limit=") }))
+    }
+
+    func testScrcpyAvailabilityValidationAndErrorTranslation() {
+        let options = ScreenRecordingOptions(timeLimit: .threeMinutes)
+
+        // 未安装 scrcpy
+        XCTAssertThrowsError(
+            try ScrcpyScreenRecordingSession.validateScrcpyAvailability(
+                scrcpyPath: nil,
+                versionOutput: nil,
+                versionCommandSucceeded: false,
+                options: options,
+                nativeErrorSummary: "原生录屏崩溃"
+            )
+        ) { error in
+            XCTAssertTrue(error.localizedDescription.contains("brew install scrcpy"))
+        }
+
+        // 版本过低 (< 2.4)
+        XCTAssertThrowsError(
+            try ScrcpyScreenRecordingSession.validateScrcpyAvailability(
+                scrcpyPath: "/opt/homebrew/bin/scrcpy",
+                versionOutput: "scrcpy 2.3.1",
+                versionCommandSucceeded: true,
+                options: options,
+                nativeErrorSummary: "原生录屏崩溃"
+            )
+        ) { error in
+            XCTAssertTrue(error.localizedDescription.contains("2.3.1"))
+            XCTAssertTrue(error.localizedDescription.contains("brew upgrade scrcpy"))
+        }
+
+        // scrcpy 4.0 且带时长限制 -> 跳过 --time-limit
+        let v4 = try? ScrcpyScreenRecordingSession.validateScrcpyAvailability(
+            scrcpyPath: "/opt/homebrew/bin/scrcpy",
+            versionOutput: "scrcpy 4.0",
+            versionCommandSucceeded: true,
+            options: options,
+            nativeErrorSummary: "原生录屏崩溃"
+        )
+        XCTAssertEqual(v4?.version, ScrcpyVersion(major: 4, minor: 0))
+        XCTAssertEqual(v4?.skippedTimeLimitForBuggyVersion, true)
+
+        // scrcpy 5.1 -> 正常允许 --time-limit
+        let v5 = try? ScrcpyScreenRecordingSession.validateScrcpyAvailability(
+            scrcpyPath: "/opt/homebrew/bin/scrcpy",
+            versionOutput: "scrcpy 5.1",
+            versionCommandSucceeded: true,
+            options: options,
+            nativeErrorSummary: "原生录屏崩溃"
+        )
+        XCTAssertEqual(v5?.version, ScrcpyVersion(major: 5, minor: 1))
+        XCTAssertEqual(v5?.skippedTimeLimitForBuggyVersion, false)
+
+        // 退出码 11（macOS SIGSEGV）错误翻译
+        let scrcpyCrashMsg = ScrcpyScreenRecordingSession.translateScrcpyError(
+            "",
+            exitCode: 11,
+            version: ScrcpyVersion(major: 4, minor: 0)
+        )
+        XCTAssertTrue(scrcpyCrashMsg.contains("brew upgrade scrcpy"))
+
+        let nativeCrashMsg = ScreenRecorderService.translateRecordingError("", exitCode: 11)
+        XCTAssertTrue(nativeCrashMsg.contains("崩溃"))
+    }
+
+    func testStreamLineBufferSplitsAcrossChunksAndFlushesTail() {
+        let buffer = StreamLineBuffer()
+        XCTAssertEqual(buffer.append(Data("first ".utf8)), [])
+        XCTAssertEqual(buffer.append(Data("line\nsecond ".utf8)), ["first line"])
+        XCTAssertEqual(buffer.append(Data("line\r\npartial".utf8)), ["second line"])
+        XCTAssertEqual(buffer.flushRemaining(), "partial")
+        XCTAssertNil(buffer.flushRemaining())
+    }
+
     // MARK: - 测试用最小 AXML 构造器
 
     private func buildMockAXML(strings: [String], utf8: Bool) -> Data {

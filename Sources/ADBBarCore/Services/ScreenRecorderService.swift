@@ -2,15 +2,40 @@ import Foundation
 
 public enum ScreenRecorderError: LocalizedError, Sendable {
     case commandFailed(String)
+    case nativeScreenrecordUnavailable(exitCode: Int32, rawOutput: String, friendlyMessage: String)
     case emptyRecordingFile
 
     public var errorDescription: String? {
         switch self {
         case .commandFailed(let message):
             return message
+        case .nativeScreenrecordUnavailable(_, _, let friendlyMessage):
+            return friendlyMessage
         case .emptyRecordingFile:
             return "录屏文件为空（可能录制时间过短，或手机尚未输出任何视频帧）"
         }
+    }
+}
+
+public struct ScrcpyVersion: Equatable, Comparable, Sendable {
+    public let major: Int
+    public let minor: Int
+    public let patch: Int
+
+    public init(major: Int, minor: Int, patch: Int = 0) {
+        self.major = major
+        self.minor = minor
+        self.patch = patch
+    }
+
+    public var displayString: String {
+        patch > 0 ? "\(major).\(minor).\(patch)" : "\(major).\(minor)"
+    }
+
+    public static func < (lhs: ScrcpyVersion, rhs: ScrcpyVersion) -> Bool {
+        if lhs.major != rhs.major { return lhs.major < rhs.major }
+        if lhs.minor != rhs.minor { return lhs.minor < rhs.minor }
+        return lhs.patch < rhs.patch
     }
 }
 
@@ -94,6 +119,12 @@ public enum ScreenRecorderService {
         if lower.contains("not found") && lower.contains("screenrecord") {
             return "当前设备系统未内置 screenrecord 命令（常见于部分精简 ROM 或旧版模拟器）"
         }
+        if exitCode == 139 || exitCode == 134 || exitCode == 132 || exitCode == 11
+            || lower.contains("segmentation fault")
+            || lower.contains("signal 11")
+            || lower.contains("aborted") {
+            return "当前设备系统内置的 screenrecord 发生崩溃（退出码 \(exitCode)），该机型 ROM 不支持原生 ADB 录屏"
+        }
         if lower.contains("unable to get output buffers")
             || lower.contains("failed to configure")
             || lower.contains("createinputsurface")
@@ -121,33 +152,123 @@ public enum ScreenRecorderService {
         }
         return "录屏意外中止（退出码 \(exitCode)）"
     }
+
+    /// 判断原生 `screenrecord` 失败是否属于设备 ROM 不可用/崩溃，从而适合自动降级到 `scrcpy` 录屏。
+    public static func shouldFallbackToScrcpy(rawOutput: String, exitCode: Int32) -> Bool {
+        let lower = rawOutput.lowercased()
+        if exitCode == 139 || exitCode == 134 || exitCode == 132 || exitCode == 127 || exitCode == 126 {
+            return true
+        }
+        if lower.contains("segmentation fault")
+            || lower.contains("signal 11")
+            || lower.contains("aborted")
+            || lower.contains("cannot execute")
+            || (lower.contains("not found") && lower.contains("screenrecord")) {
+            return true
+        }
+        return false
+    }
+
+    /// 从 `scrcpy --version` 输出中解析版本号（如 `scrcpy 5.1 <https://...>` -> `5.1.0`）。
+    public static func parseScrcpyVersion(from output: String) -> ScrcpyVersion? {
+        let pattern = #"scrcpy\s+(\d+)\.(\d+)(?:\.(\d+))?"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return nil
+        }
+        let range = NSRange(output.startIndex..<output.endIndex, in: output)
+        guard let match = regex.firstMatch(in: output, range: range),
+              let majorRange = Range(match.range(at: 1), in: output),
+              let minorRange = Range(match.range(at: 2), in: output),
+              let major = Int(output[majorRange]),
+              let minor = Int(output[minorRange]) else {
+            return nil
+        }
+        let patch: Int
+        if match.range(at: 3).location != NSNotFound,
+           let patchRange = Range(match.range(at: 3), in: output),
+           let parsedPatch = Int(output[patchRange]) {
+            patch = parsedPatch
+        } else {
+            patch = 0
+        }
+        return ScrcpyVersion(major: major, minor: minor, patch: patch)
+    }
+
+    public static func buildScrcpyRecordArguments(
+        serial: String,
+        options: ScreenRecordingOptions,
+        deviceResolution: String?,
+        outputPath: String,
+        allowTimeLimit: Bool
+    ) -> [String] {
+        var args = [
+            "-s", serial,
+            "--no-window",
+            "--no-audio",
+            "--record=\(outputPath)"
+        ]
+
+        // GOTCHA: scrcpy 在禁用控制（--no-control）时会拒绝 --show-touches（Cannot request to show touches if control is disabled）；
+        // 无窗口模式下保留控制通道无交互副作用，因此开启显示触摸点时不传 --no-control。
+        if options.showTaps {
+            args.append("--show-touches")
+        } else {
+            args.append("--no-control")
+        }
+
+        if let scaledSize = ScreenRecordingResolutionScale.scaledSize(
+            from: deviceResolution,
+            scale: options.resolutionScale
+        ) {
+            let parts = scaledSize.split(separator: "x").compactMap { Int($0) }
+            if let maxSide = parts.max(), maxSide > 0 {
+                args.append("--max-size=\(maxSide)")
+            }
+        }
+
+        if let bps = options.bitRate.bitsPerSecond {
+            args.append("--video-bit-rate=\(bps)")
+        }
+
+        if allowTimeLimit, options.timeLimit.rawValue > 0 {
+            args.append("--time-limit=\(options.timeLimit.rawValue)")
+        }
+
+        return args
+    }
 }
 
-private final class StreamLineBuffer {
+final class StreamLineBuffer: @unchecked Sendable {
+    // WHY: readabilityHandler 与 terminationHandler 可能在不同后台队列并发访问缓冲，需加锁保护。
+    private let lock = NSLock()
     private var buffer = Data()
 
     func append(_ chunk: Data) -> [String] {
         guard !chunk.isEmpty else { return [] }
-        buffer.append(chunk)
-        var lines: [String] = []
-        while let range = buffer.firstRange(of: Data([0x0A])) ?? buffer.firstRange(of: Data([0x0D])) {
-            let lineData = buffer.subdata(in: buffer.startIndex..<range.lowerBound)
-            buffer.removeSubrange(buffer.startIndex..<range.upperBound)
-            if let str = String(data: lineData, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-               !str.isEmpty {
-                lines.append(str)
+        return lock.withLock {
+            buffer.append(chunk)
+            var lines: [String] = []
+            while let range = buffer.firstRange(of: Data([0x0A])) ?? buffer.firstRange(of: Data([0x0D])) {
+                let lineData = buffer.subdata(in: buffer.startIndex..<range.lowerBound)
+                buffer.removeSubrange(buffer.startIndex..<range.upperBound)
+                if let str = String(data: lineData, encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                   !str.isEmpty {
+                    lines.append(str)
+                }
             }
+            return lines
         }
-        return lines
     }
 
     func flushRemaining() -> String? {
-        guard !buffer.isEmpty else { return nil }
-        defer { buffer.removeAll() }
-        let str = String(data: buffer, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return str?.isEmpty == false ? str : nil
+        lock.withLock {
+            guard !buffer.isEmpty else { return nil }
+            defer { buffer.removeAll() }
+            let str = String(data: buffer, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return str?.isEmpty == false ? str : nil
+        }
     }
 }
 
@@ -196,6 +317,7 @@ public final class ActiveScreenRecordingSession: ScreenRecordingSessionProtocol,
         deviceResolution: String?,
         apiLevel: Int?,
         options: ScreenRecordingOptions,
+        onNotice: (@Sendable (String) -> Void)? = nil,
         onUnexpectedExit: @escaping @Sendable (Int32, String) -> Void
     ) async throws -> ActiveScreenRecordingSession {
         var didModifyShowTouches = false
@@ -219,6 +341,10 @@ public final class ActiveScreenRecordingSession: ScreenRecordingSessionProtocol,
                 )
                 if putRes?.isSuccess == true {
                     didModifyShowTouches = true
+                } else {
+                    // WHY: 部分厂商 ROM（如小米未开启「USB 调试（安全设置）」）会拒绝 shell 写入 WRITE_SETTINGS，
+                    // 静默失败会误导用户以为录屏功能异常，因此给一条非阻断轻提示。
+                    onNotice?("未能自动开启触摸点显示，请在设备开发者选项中开启「USB 调试（安全设置）」或手动打开「显示点按操作反馈」")
                 }
             }
         }
@@ -308,12 +434,20 @@ public final class ActiveScreenRecordingSession: ScreenRecordingSessionProtocol,
             throw CancellationError()
         }
 
+        // WHY: 即便后续可能因 screenrecord 崩溃降级到 scrcpy，仍先由 cleanupRemoteOnly() 恢复 show_touches，
+        // 因为备用 scrcpy 可能未安装或版本不符而启动失败，优先确保不污染设备系统设置。
         if let earlyStatus = session.currentExitStatus() {
             let output = session.combinedOutput()
             await session.cleanupRemoteOnly()
-            throw ScreenRecorderError.commandFailed(
-                ScreenRecorderService.translateRecordingError(output, exitCode: earlyStatus)
-            )
+            let friendly = ScreenRecorderService.translateRecordingError(output, exitCode: earlyStatus)
+            if ScreenRecorderService.shouldFallbackToScrcpy(rawOutput: output, exitCode: earlyStatus) {
+                throw ScreenRecorderError.nativeScreenrecordUnavailable(
+                    exitCode: earlyStatus,
+                    rawOutput: output,
+                    friendlyMessage: friendly
+                )
+            }
+            throw ScreenRecorderError.commandFailed(friendly)
         }
 
         session.enableUnexpectedExitNotifications()
@@ -643,7 +777,7 @@ public final class ActiveScreenRecordingSession: ScreenRecordingSessionProtocol,
     }
 }
 
-private final class OnceContinuationBox<T: Sendable>: @unchecked Sendable {
+final class OnceContinuationBox<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<T, Never>?
 

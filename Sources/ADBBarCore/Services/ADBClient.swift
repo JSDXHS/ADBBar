@@ -60,6 +60,21 @@ public protocol ScreenRecordingSessionProtocol: Sendable {
     func cancel() async
     func cleanupRemoteOnly() async
     func terminateImmediatelyForAppExit()
+
+    /// 当备用录屏为规避版本 bug（如 scrcpy 4.0 的 --time-limit 崩溃）而禁用了自动时长上限时返回 true，
+    /// 协调器据此将 UI 上的倒计时上限置空，避免界面与实际行为不一致。
+    var disablesAutoTimeLimit: Bool { get }
+
+    /// 按会话所属引擎将运行中意外退出的状态码与输出翻译为用户可读的错误信息。
+    func translateUnexpectedExitError(_ output: String, exitCode: Int32) -> String
+}
+
+public extension ScreenRecordingSessionProtocol {
+    var disablesAutoTimeLimit: Bool { false }
+
+    func translateUnexpectedExitError(_ output: String, exitCode: Int32) -> String {
+        ScreenRecorderService.translateRecordingError(output, exitCode: exitCode)
+    }
 }
 
 public protocol ScreenRecorderProtocol: Sendable {
@@ -71,6 +86,39 @@ public protocol ScreenRecorderProtocol: Sendable {
         options: ScreenRecordingOptions,
         onUnexpectedExit: @escaping @Sendable (Int32, String) -> Void
     ) async throws -> any ScreenRecordingSessionProtocol
+
+    func startSession(
+        adbPath: String,
+        scrcpyPath: String?,
+        serial: String,
+        deviceResolution: String?,
+        apiLevel: Int?,
+        options: ScreenRecordingOptions,
+        onFallbackNotice: @escaping @Sendable (String) -> Void,
+        onUnexpectedExit: @escaping @Sendable (Int32, String) -> Void
+    ) async throws -> any ScreenRecordingSessionProtocol
+}
+
+public extension ScreenRecorderProtocol {
+    func startSession(
+        adbPath: String,
+        scrcpyPath: String?,
+        serial: String,
+        deviceResolution: String?,
+        apiLevel: Int?,
+        options: ScreenRecordingOptions,
+        onFallbackNotice: @escaping @Sendable (String) -> Void,
+        onUnexpectedExit: @escaping @Sendable (Int32, String) -> Void
+    ) async throws -> any ScreenRecordingSessionProtocol {
+        try await startSession(
+            adbPath: adbPath,
+            serial: serial,
+            deviceResolution: deviceResolution,
+            apiLevel: apiLevel,
+            options: options,
+            onUnexpectedExit: onUnexpectedExit
+        )
+    }
 }
 
 public protocol APKMetadataExtracting: Sendable {
@@ -208,6 +256,45 @@ public struct LiveScreenRecorder: ScreenRecorderProtocol {
             options: options,
             onUnexpectedExit: onUnexpectedExit
         )
+    }
+
+    public func startSession(
+        adbPath: String,
+        scrcpyPath: String?,
+        serial: String,
+        deviceResolution: String?,
+        apiLevel: Int?,
+        options: ScreenRecordingOptions,
+        onFallbackNotice: @escaping @Sendable (String) -> Void,
+        onUnexpectedExit: @escaping @Sendable (Int32, String) -> Void
+    ) async throws -> any ScreenRecordingSessionProtocol {
+        do {
+            return try await ActiveScreenRecordingSession.start(
+                adbPath: adbPath,
+                serial: serial,
+                deviceResolution: deviceResolution,
+                apiLevel: apiLevel,
+                options: options,
+                onNotice: onFallbackNotice,
+                onUnexpectedExit: onUnexpectedExit
+            )
+        } catch ScreenRecorderError.nativeScreenrecordUnavailable(_, _, let friendlyMessage) {
+            let fallbackSession = try await ScrcpyScreenRecordingSession.start(
+                scrcpyPath: scrcpyPath,
+                adbPath: adbPath,
+                serial: serial,
+                deviceResolution: deviceResolution,
+                options: options,
+                nativeErrorSummary: friendlyMessage,
+                onUnexpectedExit: onUnexpectedExit
+            )
+            if fallbackSession.skippedTimeLimitForBuggyVersion {
+                onFallbackNotice("设备原生录屏不可用，已切换为 scrcpy 4.0 录屏（请手动停止，建议 brew upgrade scrcpy）")
+            } else {
+                onFallbackNotice("设备原生录屏不可用，已自动切换为 scrcpy 录屏")
+            }
+            return fallbackSession
+        }
     }
 }
 

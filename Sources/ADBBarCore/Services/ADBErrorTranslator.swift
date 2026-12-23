@@ -115,6 +115,14 @@ public enum ADBErrorTranslator {
             )
         }
 
+        if rawOutput.contains("INSTALL_GRANT_RUNTIME_PERMISSIONS")
+            || rawOutput.contains("INSTALL_GRANT_ALL_REQUESTED_PERMISSIONS") {
+            return TranslatedADBError(
+                friendlyMessage: "设备禁止 -g 自动授予运行时权限，请在手机开启「USB 调试（安全设置）」或关闭 -g 开关后重试",
+                extractedPackageName: pkg
+            )
+        }
+
         if rawOutput.contains("INSTALL_FAILED_INTERNAL_ERROR") {
             return TranslatedADBError(
                 friendlyMessage: "系统安装器内部异常，建议重启手机调试开关或重新连接后再试",

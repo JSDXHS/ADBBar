@@ -187,6 +187,7 @@ public final class AppState {
         let recCoordinator = ScreenRecordingCoordinator(
             recorder: screenRecorder,
             adbPathProvider: { weakSelf?.adbPath },
+            scrcpyPathProvider: { weakSelf?.scrcpyPath },
             settingsProvider: { weakSelf?.settings ?? loadedSettings },
             showToast: { style, text, actionTitle, actionURL in
                 weakSelf?.showToast(style, text, actionTitle: actionTitle, actionURL: actionURL)
