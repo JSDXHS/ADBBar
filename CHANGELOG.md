@@ -1,6 +1,23 @@
 # Changelog
 
+English | [简体中文](CHANGELOG_CN.md)
+
 All notable changes to **ADBBar** will be documented in this file.
+
+## [1.1.1] - 2026-12-23
+
+### Added
+- **Wireless IP History** (thanks @lixiangyi): Remembers up to 10 recently connected wireless device addresses (deduplicated, latest first, persisted with backward-compatible decoding), with an inline toggle button inside the address field, click-to-fill, copy IP, single-item remove (`×`), clear all, and smooth expand/collapse animation.
+- **`scrcpy` Screen Recording Fallback**: Automatically falls back to headless `scrcpy --no-window --record` when device-side `screenrecord` is unavailable or crashes (with version check and `scrcpy` 4.0 `--time-limit` workaround).
+- **Show Taps Permission Notice**: Displays a non-blocking toast hint when the device denies `shell` permission to enable `show_touches` (e.g. Xiaomi without USB debugging security settings).
+
+### Fixed
+- **Duplicate Screenshot in Clipboard** (thanks @lixiangyi): Writes a single `.png` `NSPasteboardItem` so screenshots paste as one image instead of two.
+- **Multi-display Screenshot Parsing**: Locates the PNG magic header to skip `[Warning]` prefixes from `adb exec-out screencap -p`.
+- **APK Install `-g` Fallback**: Retries installation without `-g` when the device denies `INSTALL_GRANT_RUNTIME_PERMISSIONS`.
+- **Menu Bar TextField Shortcuts**: Added an `Edit` menu to `NSApp.mainMenu` so `Cmd+C/V/X/A/Z` work across all input fields.
+- **Device Card Corner Clipping**: Clipped card backgrounds to their rounded rectangle to eliminate white corner artifacts.
+- **Packaging Script Compatibility**: Fixed `scripts/build_app.sh` empty array expansion under macOS bash 3.2 (`set -u`).
 
 ## [1.1.0] - 2026-12-15
 

@@ -36,6 +36,41 @@ jobs:
           ARM64_DMG="build/ADBBar-${VERSION}-arm64.dmg"
           X64_DMG="build/ADBBar-${VERSION}-x86_64.dmg"
           SUMS_FILE="build/SHA256SUMS.txt"
-          gh release create "${GITHUB_REF_NAME}" "$ARM64_DMG" "$X64_DMG" "$SUMS_FILE" \
-            --title "ADBBar ${GITHUB_REF_NAME}" \
-            --generate-notes
+          NOTES_FILE="build/RELEASE_NOTES.md"
+
+          # WHY: 优先从 CHANGELOG.md 与 CHANGELOG_CN.md 提取对应版本号段落生成双语 Release 说明；
+          # 若均未找到对应版本则回退到 GitHub 自动生成说明。
+          extract_notes() {
+            awk -v ver="$VERSION" '
+              $0 ~ "^## \\[" ver "\\]" { in_section = 1; next }
+              in_section && /^## \[/ { exit }
+              in_section { print }
+            ' "$1"
+          }
+
+          EN_NOTES="$(extract_notes CHANGELOG.md)"
+          CN_NOTES=""
+          if [ -f CHANGELOG_CN.md ]; then
+            CN_NOTES="$(extract_notes CHANGELOG_CN.md)"
+          fi
+
+          : > "$NOTES_FILE"
+          if [ -n "$CN_NOTES" ]; then
+            printf '%s\n' "$CN_NOTES" >> "$NOTES_FILE"
+          fi
+          if [ -n "$CN_NOTES" ] && [ -n "$EN_NOTES" ]; then
+            printf '\n---\n\n' >> "$NOTES_FILE"
+          fi
+          if [ -n "$EN_NOTES" ]; then
+            printf '%s\n' "$EN_NOTES" >> "$NOTES_FILE"
+          fi
+
+          if [ -s "$NOTES_FILE" ]; then
+            gh release create "${GITHUB_REF_NAME}" "$ARM64_DMG" "$X64_DMG" "$SUMS_FILE" \
+              --title "ADBBar ${GITHUB_REF_NAME}" \
+              --notes-file "$NOTES_FILE"
+          else
+            gh release create "${GITHUB_REF_NAME}" "$ARM64_DMG" "$X64_DMG" "$SUMS_FILE" \
+              --title "ADBBar ${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi
