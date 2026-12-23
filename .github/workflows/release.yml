@@ -70,6 +70,7 @@ jobs:
               --title "ADBBar ${GITHUB_REF_NAME}" \
               --notes-file "$NOTES_FILE"
           else
+            echo "::warning::No matching section for ${VERSION} in CHANGELOG.md/CHANGELOG_CN.md; falling back to --generate-notes."
             gh release create "${GITHUB_REF_NAME}" "$ARM64_DMG" "$X64_DMG" "$SUMS_FILE" \
               --title "ADBBar ${GITHUB_REF_NAME}" \
               --generate-notes
