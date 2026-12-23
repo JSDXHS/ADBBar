@@ -3,9 +3,6 @@ import SwiftUI
 public struct WirelessConnectBar: View {
     @Bindable var appState: AppState
     @State private var showIPHistory = false
-    @FocusState private var isInputFocused: Bool
-    /// 回填地址后重新聚焦时，抑制历史列表再次自动弹出。
-    @State private var suppressHistoryOpen = false
 
     public init(appState: AppState) {
         self.appState = appState
@@ -18,23 +15,7 @@ public struct WirelessConnectBar: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.teal)
 
-                TextField("输入 IP 或 IP:端口（默认 5555）", text: $appState.wirelessInputAddress)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11.5))
-                    .focused($isInputFocused)
-                    // WHY: 不能用 onTapGesture——它会抢占 TextField 鼠标事件导致无法点击定位/粘贴(Cmd+V)。
-                    // simultaneousGesture 与原生手势并存，既能弹出历史又不破坏编辑。
-                    .simultaneousGesture(TapGesture().onEnded { showIPHistory = true })
-                    .onChange(of: isInputFocused) { _, focused in
-                        if focused && !suppressHistoryOpen {
-                            showIPHistory = true
-                        }
-                        suppressHistoryOpen = false
-                    }
-                    .onSubmit {
-                        showIPHistory = false
-                        appState.connectWirelessManually()
-                    }
+                wirelessAddressField
 
                 Button {
                     showIPHistory = false
@@ -65,6 +46,50 @@ public struct WirelessConnectBar: View {
                 ipHistoryList
             }
         }
+        .onChange(of: appState.wirelessIPHistory.isEmpty) { _, isEmpty in
+            if isEmpty {
+                showIPHistory = false
+            }
+        }
+    }
+
+    /// 与系统圆角输入框视觉接近；历史下拉放在边框内侧右侧（macOS `.roundedBorder` 的 overlay 会落在外侧）。
+    private var wirelessAddressField: some View {
+        HStack(spacing: 2) {
+            TextField("输入 IP 或 IP:端口（默认 5555）", text: $appState.wirelessInputAddress)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11.5))
+                .onSubmit {
+                    showIPHistory = false
+                    appState.connectWirelessManually()
+                }
+
+            if !appState.wirelessIPHistory.isEmpty {
+                Button {
+                    showIPHistory.toggle()
+                } label: {
+                    Image(systemName: showIPHistory ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(showIPHistory ? .teal : .secondary)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(showIPHistory ? "收起历史记录" : "展开历史记录")
+            }
+        }
+        .padding(.leading, 6)
+        .padding(.trailing, 4)
+        .padding(.vertical, 3)
+        .frame(maxWidth: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(Color(nsColor: .textBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
+        )
     }
 
     private var ipHistoryList: some View {
@@ -153,6 +178,18 @@ public struct WirelessConnectBar: View {
             }
             .buttonStyle(.plain)
             .help("复制 IP 到剪贴板")
+
+            Button {
+                appState.removeWirelessIP(address)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("从历史中移除")
         }
         .padding(.trailing, 4)
         .contextMenu {
@@ -168,14 +205,10 @@ public struct WirelessConnectBar: View {
         }
     }
 
-    /// 点击历史项：把地址写入输入框并聚焦光标，确保绑定值立即生效且可见。
+    /// 点击历史项：把地址写入输入框；用户可继续编辑端口或直接点连接。
     private func fillInput(with address: String) {
         showIPHistory = false
-        // WHY: 通过 AppState 转发属性写入 DeviceStore 的绑定源；@MainActor 保证主线程更新。
         appState.wirelessInputAddress = address
-        // 回填后重新聚焦，抑制 onChange 再次弹出历史列表。
-        suppressHistoryOpen = true
-        isInputFocused = true
     }
 }
 
