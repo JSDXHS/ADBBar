@@ -459,6 +459,10 @@ public struct SettingsView: View {
                     .disabled(!LaunchAtLoginService.canConfigure)
                 }
 
+                sectionBox(title: "版本与更新") {
+                    updateSectionContent
+                }
+
                 HStack(spacing: 8) {
                     Button("重启 ADB 服务") {
                         appState.restartADBServer()
@@ -476,6 +480,101 @@ public struct SettingsView: View {
             .padding(.bottom, 4)
         }
         .frame(maxHeight: 390)
+    }
+
+    private var updateSectionContent: some View {
+        let controller = appState.updateController
+        let currentLabel = UpdateService.currentVersionString.map { "v\($0)" } ?? "开发版"
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("当前版本：\(currentLabel)")
+                    .font(.system(size: 11, design: .monospaced))
+                Spacer()
+                Button("检查更新") {
+                    controller.checkForUpdates()
+                }
+                .controlSize(.mini)
+                .disabled(controller.isBusy)
+            }
+
+            switch controller.phase {
+            case .idle:
+                EmptyView()
+            case .checking:
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("正在检查 GitHub 最新版本…")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+            case .upToDate(let ver):
+                Label("已是最新版本（v\(ver)）", systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.green)
+            case .available(let release):
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .foregroundStyle(Color.accentColor)
+                        Text("发现新版本 v\(release.version.displayString)")
+                            .font(.system(size: 11, weight: .semibold))
+                        Spacer()
+                    }
+                    if let summary = release.briefSummary {
+                        Text(summary)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(3)
+                    }
+                    HStack(spacing: 6) {
+                        if release.dmgURL != nil {
+                            Button("下载并安装") {
+                                controller.downloadAndInstall(release)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                        }
+                        Button("查看更新说明") {
+                            controller.openReleasePage(release)
+                        }
+                        .controlSize(.mini)
+                    }
+                }
+                .padding(.top, 2)
+            case .downloading(let release, let progress):
+                VStack(alignment: .leading, spacing: 3) {
+                    ProgressView(value: progress)
+                        .controlSize(.small)
+                    Text("正在下载 v\(release.version.displayString)… \(Int(progress * 100))%")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+            case .verifying:
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("正在校验 SHA-256…")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+            case .installing:
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("正在安装并准备重启…")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+            case .openedDMG(let release, _):
+                Label("已打开 v\(release.version.displayString) DMG，请拖入「应用程序」覆盖安装", systemImage: "externaldrive")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            case .failed(let message):
+                Text(message)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.red)
+                    .lineLimit(3)
+            }
+        }
     }
 
     private func sectionBox<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {

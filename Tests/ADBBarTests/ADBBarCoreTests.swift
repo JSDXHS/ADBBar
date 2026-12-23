@@ -666,6 +666,92 @@ final class ADBBarCoreTests: XCTestCase {
         XCTAssertNil(pb.string(forType: .string), "旧的剪贴板内容应被清除")
         XCTAssertEqual(pb.data(forType: .png), png)
     }
+
+    // MARK: - 检查更新
+
+    func testSemanticVersionParsingAndComparison() {
+        let v110 = SemanticVersion(parsing: "v1.1.0")
+        let v111 = SemanticVersion(parsing: "1.1.1")
+        let v120 = SemanticVersion(parsing: "v1.2.0-beta.1")
+        let v200 = SemanticVersion(parsing: "2.0")
+
+        XCTAssertEqual(v110?.displayString, "1.1.0")
+        XCTAssertEqual(v111?.displayString, "1.1.1")
+        XCTAssertEqual(v120?.displayString, "1.2.0")
+        XCTAssertEqual(v200?.displayString, "2.0.0")
+        XCTAssertNil(SemanticVersion(parsing: "not-a-version"))
+        XCTAssertNil(SemanticVersion(parsing: "1.2.3.4"))
+
+        XCTAssertTrue(v110! < v111!)
+        XCTAssertTrue(v111! < v120!)
+        XCTAssertTrue(v120! < v200!)
+    }
+
+    func testParseLatestReleaseMatchesArchDMGAndChecksums() throws {
+        let json = """
+        {
+          "tag_name": "v1.2.0",
+          "html_url": "https://github.com/JSDXHS/ADBBar/releases/tag/v1.2.0",
+          "body": "## 更新说明\\n- 新增检查更新\\n- 修复若干问题",
+          "assets": [
+            {
+              "name": "ADBBar-1.2.0-x86_64.dmg",
+              "browser_download_url": "https://example.com/ADBBar-1.2.0-x86_64.dmg"
+            },
+            {
+              "name": "ADBBar-1.2.0-arm64.dmg",
+              "browser_download_url": "https://example.com/ADBBar-1.2.0-arm64.dmg"
+            },
+            {
+              "name": "SHA256SUMS.txt",
+              "browser_download_url": "https://example.com/SHA256SUMS.txt"
+            }
+          ]
+        }
+        """
+
+        let armRelease = try UpdateService.parseLatestRelease(data: Data(json.utf8), targetArch: "arm64")
+        XCTAssertEqual(armRelease.version, SemanticVersion(major: 1, minor: 2, patch: 0))
+        XCTAssertEqual(armRelease.dmgFileName, "ADBBar-1.2.0-arm64.dmg")
+        XCTAssertEqual(armRelease.dmgURL?.absoluteString, "https://example.com/ADBBar-1.2.0-arm64.dmg")
+        XCTAssertEqual(armRelease.checksumsURL?.absoluteString, "https://example.com/SHA256SUMS.txt")
+        XCTAssertEqual(armRelease.briefSummary, "- 新增检查更新\n- 修复若干问题")
+
+        let x64Release = try UpdateService.parseLatestRelease(data: Data(json.utf8), targetArch: "x86_64")
+        XCTAssertEqual(x64Release.dmgFileName, "ADBBar-1.2.0-x86_64.dmg")
+    }
+
+    func testParseSHA256ChecksumAndComputeDigest() throws {
+        let expected = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        let sums = """
+        \(expected.uppercased())  ADBBar-1.2.0-arm64.dmg
+        0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef *ADBBar-1.2.0-x86_64.dmg
+        """
+        XCTAssertEqual(UpdateService.parseSHA256Checksum(from: sums, fileName: "ADBBar-1.2.0-arm64.dmg"), expected)
+        XCTAssertEqual(
+            UpdateService.parseSHA256Checksum(from: sums, fileName: "ADBBar-1.2.0-x86_64.dmg"),
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        )
+        XCTAssertNil(UpdateService.parseSHA256Checksum(from: sums, fileName: "missing.dmg"))
+
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("adbbar_sha_test_\(UUID().uuidString).bin")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        try Data("hello".utf8).write(to: tempURL)
+        XCTAssertEqual(try UpdateService.computeSHA256(fileURL: tempURL), expected)
+    }
+
+    func testParseTagFromRedirectLocation() {
+        XCTAssertEqual(
+            UpdateService.parseTagFromRedirectLocation("https://github.com/JSDXHS/ADBBar/releases/tag/v1.1.1"),
+            "v1.1.1"
+        )
+        XCTAssertEqual(
+            UpdateService.parseTagFromRedirectLocation("https://github.com/JSDXHS/ADBBar/releases/tag/v1.2.0?foo=bar"),
+            "v1.2.0"
+        )
+        XCTAssertNil(UpdateService.parseTagFromRedirectLocation("https://github.com/JSDXHS/ADBBar/releases"))
+    }
 }
 
 private extension Data {

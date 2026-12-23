@@ -43,6 +43,7 @@ public final class AppState {
     public let deviceStore: DeviceStore
     public let transferCoordinator: TransferCoordinator
     public let recordingCoordinator: ScreenRecordingCoordinator
+    public let updateController: UpdateController
 
     // MARK: - 全局 UI & 拖拽状态
 
@@ -191,9 +192,16 @@ public final class AppState {
             }
         )
 
+        let updController = UpdateController(
+            showToast: { style, text, actionTitle, actionURL in
+                weakSelf?.showToast(style, text, actionTitle: actionTitle, actionURL: actionURL)
+            }
+        )
+
         self.deviceStore = devStore
         self.transferCoordinator = transCoordinator
         self.recordingCoordinator = recCoordinator
+        self.updateController = updController
         weakSelf = self
     }
 
