@@ -70,11 +70,12 @@ else
   echo "==> 1. Compiling ADBBar (release)..."
 fi
 
-swift build -c release "${BUILD_ARCH_FLAGS[@]}"
+# GOTCHA: macOS 自带的 bash 3.2 在 `set -u` 下直接展开空数组 `"${arr[@]}"` 会报 unbound variable。
+swift build -c release ${BUILD_ARCH_FLAGS[@]+"${BUILD_ARCH_FLAGS[@]}"}
 
 # GOTCHA: SwiftPM 指定 `--arch`（尤其双架构）时产物目录不同，
 # 查询 `--show-bin-path` 时必须携带一致的架构参数才能定位到目标可执行文件。
-BIN_DIR="$(swift build -c release "${BUILD_ARCH_FLAGS[@]}" --show-bin-path)"
+BIN_DIR="$(swift build -c release ${BUILD_ARCH_FLAGS[@]+"${BUILD_ARCH_FLAGS[@]}"} --show-bin-path)"
 EXECUTABLE="$BIN_DIR/ADBBar"
 if [[ ! -f "$EXECUTABLE" ]]; then
   echo "Error: executable not found at $EXECUTABLE" >&2
