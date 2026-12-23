@@ -60,6 +60,8 @@ public struct DeviceCardView: View {
         }
         .padding(11)
         .background(cardBackground)
+        // WHY: 不加 clipShape 时，controlBackgroundColor 会按矩形填充，导致圆角边框外侧露出直角白边。
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(borderColor, lineWidth: isDropTargeted ? 2 : 1)

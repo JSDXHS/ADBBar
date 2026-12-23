@@ -44,8 +44,10 @@ public struct WirelessConnectBar: View {
             // 因此历史列表作为内联内容展开，面板高度由 hostingView.onLayout 自动自适应。
             if showIPHistory {
                 ipHistoryList
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        .animation(.easeInOut(duration: 0.2), value: showIPHistory)
         .onChange(of: appState.wirelessIPHistory.isEmpty) { _, isEmpty in
             if isEmpty {
                 showIPHistory = false
@@ -78,6 +80,8 @@ public struct WirelessConnectBar: View {
                 .help(showIPHistory ? "收起历史记录" : "展开历史记录")
             }
         }
+        // WHY: 右侧下拉按钮固定 20pt 高，统一 minHeight 确保无历史隐藏按钮时输入框高度不变。
+        .frame(minHeight: 20)
         .padding(.leading, 6)
         .padding(.trailing, 4)
         .padding(.vertical, 3)
@@ -101,42 +105,24 @@ public struct WirelessConnectBar: View {
                 Text("历史无线设备")
                     .font(.system(size: 11.5, weight: .semibold))
                 Spacer()
-                if !appState.wirelessIPHistory.isEmpty {
-                    Button("清空") {
-                        appState.clearWirelessIPHistory()
-                    }
-                    .controlSize(.mini)
+                Button("清空") {
+                    appState.clearWirelessIPHistory()
                 }
-                Button {
-                    showIPHistory = false
-                } label: {
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 10, weight: .semibold))
-                }
-                .buttonStyle(.plain)
-                .help("收起历史列表")
+                .controlSize(.mini)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
 
             Divider()
 
-            if appState.wirelessIPHistory.isEmpty {
-                Text("暂无历史连接记录，连接成功后会自动保存")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 14)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(appState.wirelessIPHistory, id: \.self) { address in
-                            ipHistoryRow(address)
-                        }
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(appState.wirelessIPHistory, id: \.self) { address in
+                        ipHistoryRow(address)
                     }
                 }
-                .frame(maxHeight: 200)
             }
+            .frame(maxHeight: 200)
         }
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))

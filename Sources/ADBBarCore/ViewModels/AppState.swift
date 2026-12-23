@@ -103,11 +103,8 @@ public final class AppState {
     }
     public var isConnectingWireless: Bool { deviceStore.isConnectingWireless }
 
-    /// 无线连接成功过的设备地址，最新在前（持久化到 AppSettings）。
-    public var wirelessIPHistory: [String] {
-        get { settings.wirelessIPHistory }
-        set { settings.wirelessIPHistory = newValue }
-    }
+    /// 无线连接成功过的设备地址，最新在前（只读；写入统一走 rememberWirelessIP/removeWirelessIP/clearWirelessIPHistory）。
+    public var wirelessIPHistory: [String] { settings.wirelessIPHistory }
 
     public var deviceTasks: [String: TransferTask] { transferCoordinator.deviceTasks }
     public var activeTaskCount: Int { transferCoordinator.activeTaskCount }
