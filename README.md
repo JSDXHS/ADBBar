@@ -19,7 +19,13 @@ A lightweight, native macOS menu bar utility for Android device management, drag
 - **Android Studio-Style Screen Recording**:
   - Records device display via `adb shell screenrecord` with configurable bit rate (`4 / 8 / 16 Mbps` or device default), resolution scaling (`100% / 75% / 50%`, 16px-aligned), time limit (including Android 14+ unlimited with automatic fallback), `--bugreport` overlay, and automatic **Show Taps** toggle & restore;
   - Clean remote `SIGINT` termination ensures valid MP4 metadata, auto-pulls to your Mac, cleans up temporary device files, and displays a live red indicator + timer in the menu bar with one-click right-click stop.
-- **Developer Quick Actions**: One-click screenshot (saved & copied to clipboard), foreground Activity inspector, one-click USB-to-Wi-Fi wireless debugging, manual Wi-Fi ADB connect, automatic `scrcpy` detection & screen mirroring, screen wake/unlock/sleep controls, transfer history (last 30 items), and native Launch at Login (`SMAppService`).
+- **Foreground App Controls**: After inspecting the foreground Activity, one-click **Force Restart**, **Clear Data** (3s two-tap confirm), **Export Installed APK** (single or Split APKs directory), **App Details**, and **Simulate Background Kill** (`am kill`).
+- **Inline Debug Toolkit (4 Tabs)**:
+  - **Proxy**: Auto-detects same-subnet Mac LAN IPv4 (`getifaddrs`), preset ports (`8888/9090/7890/8080`), smart `host:port` splitting, and a persistent orange warning badge with one-click clear;
+  - **DeepLink**: Launches Scheme/URL intents with `am start -W` timing feedback, history list, and native `CoreImage` clipboard QR code scanning;
+  - **Text Input**: Direct ASCII text/clipboard injection with quick Backspace/Enter keys and optional auto-Enter;
+  - **Display & Clean Screenshot**: SystemUI Demo Mode clean screenshots (auto-restores status bar), Dark/Light/Auto mode switch, resolution (`wm size`) & smallest width (`sw` dp / `wm density`) presets with a one-click reset badge.
+- **Developer Quick Actions & Updates**: Per-device encrypted screen-unlock passcode (`CryptoKit` AES-GCM, `0600` permissions, two-stage keyguard check), one-click **Developer Options** shortcut in the `⋯` menu, screenshot capture (saved & copied to clipboard), one-click USB-to-Wi-Fi wireless debugging, manual Wi-Fi ADB connect, automatic `scrcpy` detection & screen mirroring, transfer history (last 30 items), native Launch at Login (`SMAppService`), and manual in-app update check with SHA-256 DMG verification.
 
 ## Requirements
 

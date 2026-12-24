@@ -4,6 +4,24 @@ English | [简体中文](CHANGELOG_CN.md)
 
 All notable changes to **ADBBar** will be documented in this file.
 
+## [1.2.0] - 2026-12-25
+
+### Added
+- **In-App Update Check & DMG Installer**: Added manual GitHub release check in Settings (with `/releases/latest` 302 redirect fallback under API rate limits), architecture-matched DMG download, SHA-256 checksum verification, and one-click install & relaunch.
+- **Foreground App Controls**: Enhanced the foreground Activity card with one-click **Force Restart**, **Clear Data** (3s two-tap confirmation), **Export Installed APK** (supports single APK and Split APKs directory with customizable export folder and failure cleanup), **App Details**, and **Simulate Background Kill** (`am kill`).
+- **Inline Debug Toolkit (Proxy / DeepLink / Text Input)**:
+  - **Global HTTP Proxy**: Auto-detects the best same-subnet Mac LAN IPv4 via `getifaddrs`, adds preset ports (`8888` Charles / `9090` Proxyman / `7890` Clash / `8080` Whistle), splits pasted `host:port`, and shows a persistent orange badge on the device card for one-click disable.
+  - **DeepLink / Scheme Launcher**: Safely shell-quotes URIs, reports `am start -W` launch timing & target Activity, persists up to 10 history entries, and adds native `CoreImage` clipboard QR code scanning to open URLs directly on the device.
+  - **ASCII Text Input**: Sends typed or clipboard ASCII text (plus Backspace/Enter keys and optional auto-Enter) straight to the focused field on Android.
+- **Display Controls, Dark Mode & Clean Screenshot**:
+  - **Clean Screenshot (SystemUI Demo Mode)**: Temporarily shows 12:00, 100% battery, full signal, and zero notifications during capture, restoring `sysui_demo_allowed` safely on success or error (with per-device concurrency guard and optional default toggle in Settings).
+  - **Dark Mode Switch**: Reads and toggles `cmd uimode night` (`Light / Dark / Auto`).
+  - **Resolution & Smallest Width (`sw` dp)**: Supports `wm size` and `wm density` overrides with live `sw dp -> dpi` preview, safe clamping, presets, individual/combined reset, and a persistent indigo override badge on the device card.
+- **Per-Device Encrypted Auto-Unlock & Menu Optimization**: Stores per-device unlock passcodes locally using `CryptoKit` AES-GCM (`0600` file permissions, no Keychain prompt on ad-hoc builds), runs a two-stage keyguard check to prevent typing into unlocked apps, translates `INJECT_EVENTS` errors into actionable guidance, and adds **Open Developer Options** to the `⋯` menu.
+
+### Changed
+- **Code Structure Refactor**: Split `ADBService` into core, `ADBService+DeviceControls`, and `ADBService+Toolkit`; extracted `DeviceInlineBannersView` and shared `adbInlineInputContainer` styling; deduplicated `smallestWidthInput` sync logic; and expanded unit test coverage to 56 tests.
+
 ## [1.1.1] - 2026-12-23
 
 ### Added

@@ -5,8 +5,8 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
 # WHY: 允许 GitHub Actions Release 工作流通过环境变量从 tag 自动注入版本号。
-APP_VERSION="${APP_VERSION:-1.1.0}"
-APP_BUILD="${APP_BUILD:-2}"
+APP_VERSION="${APP_VERSION:-1.2.0}"
+APP_BUILD="${APP_BUILD:-3}"
 RUN_AFTER_BUILD=false
 INSTALL_TO_APPLICATIONS=false
 BUILD_DMG=false
