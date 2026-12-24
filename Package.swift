@@ -22,6 +22,7 @@ let package = Package(
             path: "Sources/ADBBarCore",
             linkerSettings: [
                 .linkedFramework("AppKit"),
+                .linkedFramework("CoreImage"),
                 .linkedFramework("Network"),
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("UserNotifications")

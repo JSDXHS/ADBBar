@@ -38,14 +38,23 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var screenshotDirectory: String
     public var recordingDirectory: String
     public var copyScreenshotToClipboard: Bool
+    /// 截图时默认启用纯净状态栏（SystemUI Demo Mode），截完自动恢复。
+    public var cleanScreenshotByDefault: Bool
     public var showDeviceCountInMenuBar: Bool
     public var enableNotifications: Bool
     public var installOptions: InstallOptions
     public var recordingOptions: ScreenRecordingOptions
     /// 无线连接成功过的设备地址，最新使用的排在最前，最多保留 `wirelessIPHistoryLimit` 条。
     public var wirelessIPHistory: [String]
+    /// 全局抓包代理默认端口（如 Charles 8888 / Proxyman 9090）。
+    public var proxyPort: String
+    /// 路由跳转（DeepLink / Scheme）历史记录，最新在前。
+    public var deepLinkHistory: [String]
+    /// 从手机提取已安装 APK 的默认保存目录。
+    public var apkExportDirectory: String
 
     public static let wirelessIPHistoryLimit = 10
+    public static let deepLinkHistoryLimit = 10
 
     public init(
         customAdbPath: String = "",
@@ -54,11 +63,15 @@ public struct AppSettings: Codable, Equatable, Sendable {
         screenshotDirectory: String = AppSettings.defaultScreenshotDirectory,
         recordingDirectory: String = AppSettings.defaultScreenshotDirectory,
         copyScreenshotToClipboard: Bool = true,
+        cleanScreenshotByDefault: Bool = false,
         showDeviceCountInMenuBar: Bool = true,
         enableNotifications: Bool = true,
         installOptions: InstallOptions = InstallOptions(),
         recordingOptions: ScreenRecordingOptions = ScreenRecordingOptions(),
-        wirelessIPHistory: [String] = []
+        wirelessIPHistory: [String] = [],
+        proxyPort: String = "8888",
+        deepLinkHistory: [String] = [],
+        apkExportDirectory: String = AppSettings.defaultScreenshotDirectory
     ) {
         self.customAdbPath = customAdbPath
         self.customScrcpyPath = customScrcpyPath
@@ -66,11 +79,15 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.screenshotDirectory = screenshotDirectory
         self.recordingDirectory = recordingDirectory
         self.copyScreenshotToClipboard = copyScreenshotToClipboard
+        self.cleanScreenshotByDefault = cleanScreenshotByDefault
         self.showDeviceCountInMenuBar = showDeviceCountInMenuBar
         self.enableNotifications = enableNotifications
         self.installOptions = installOptions
         self.recordingOptions = recordingOptions
         self.wirelessIPHistory = wirelessIPHistory
+        self.proxyPort = proxyPort
+        self.deepLinkHistory = deepLinkHistory
+        self.apkExportDirectory = apkExportDirectory
     }
 
     enum CodingKeys: String, CodingKey {
@@ -80,11 +97,15 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case screenshotDirectory
         case recordingDirectory
         case copyScreenshotToClipboard
+        case cleanScreenshotByDefault
         case showDeviceCountInMenuBar
         case enableNotifications
         case installOptions
         case recordingOptions
         case wirelessIPHistory
+        case proxyPort
+        case deepLinkHistory
+        case apkExportDirectory
     }
 
     public init(from decoder: Decoder) throws {
@@ -98,29 +119,46 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.screenshotDirectory = try container.decodeIfPresent(String.self, forKey: .screenshotDirectory) ?? defaultDir
         self.recordingDirectory = try container.decodeIfPresent(String.self, forKey: .recordingDirectory) ?? defaultDir
         self.copyScreenshotToClipboard = try container.decodeIfPresent(Bool.self, forKey: .copyScreenshotToClipboard) ?? true
+        self.cleanScreenshotByDefault = try container.decodeIfPresent(Bool.self, forKey: .cleanScreenshotByDefault) ?? false
         self.showDeviceCountInMenuBar = try container.decodeIfPresent(Bool.self, forKey: .showDeviceCountInMenuBar) ?? true
         self.enableNotifications = try container.decodeIfPresent(Bool.self, forKey: .enableNotifications) ?? true
         self.installOptions = try container.decodeIfPresent(InstallOptions.self, forKey: .installOptions) ?? InstallOptions()
         self.recordingOptions = try container.decodeIfPresent(ScreenRecordingOptions.self, forKey: .recordingOptions) ?? ScreenRecordingOptions()
         self.wirelessIPHistory = try container.decodeIfPresent([String].self, forKey: .wirelessIPHistory) ?? []
+        self.proxyPort = try container.decodeIfPresent(String.self, forKey: .proxyPort) ?? "8888"
+        self.deepLinkHistory = try container.decodeIfPresent([String].self, forKey: .deepLinkHistory) ?? []
+        self.apkExportDirectory = try container.decodeIfPresent(String.self, forKey: .apkExportDirectory) ?? defaultDir
+    }
+
+    /// 纯函数：将新条目并入历史列表（去除首尾空白、去重、最新置顶、限制条数）。
+    public static func appendingHistory(
+        _ history: [String],
+        item: String,
+        limit: Int
+    ) -> [String] {
+        let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, limit > 0 else { return history }
+        var result = history.filter { $0 != trimmed }
+        result.insert(trimmed, at: 0)
+        return Array(result.prefix(limit))
     }
 
     /// 纯函数：把一次成功连接的地址并入历史。去除首尾空白、去重（最新在前）、限制条数。
-    /// - Parameters:
-    ///   - history: 现有历史
-    ///   - address: 本次连接目标（IP 或 IP:端口）
-    ///   - limit: 最多保留条数
-    /// - Returns: 更新后的历史数组
     public static func appendingWirelessIPHistory(
         _ history: [String],
         address: String,
         limit: Int = wirelessIPHistoryLimit
     ) -> [String] {
-        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, limit > 0 else { return history }
-        var result = history.filter { $0 != trimmed }
-        result.insert(trimmed, at: 0)
-        return Array(result.prefix(limit))
+        appendingHistory(history, item: address, limit: limit)
+    }
+
+    /// 纯函数：把一次成功发起的 DeepLink / Scheme 并入历史。
+    public static func appendingDeepLinkHistory(
+        _ history: [String],
+        uri: String,
+        limit: Int = deepLinkHistoryLimit
+    ) -> [String] {
+        appendingHistory(history, item: uri, limit: limit)
     }
 
     public static var defaultScreenshotDirectory: String {

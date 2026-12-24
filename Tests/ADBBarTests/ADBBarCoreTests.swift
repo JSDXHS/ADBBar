@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import XCTest
 @testable import ADBBarCore
 
@@ -751,6 +752,281 @@ final class ADBBarCoreTests: XCTestCase {
             "v1.2.0"
         )
         XCTAssertNil(UpdateService.parseTagFromRedirectLocation("https://github.com/JSDXHS/ADBBar/releases"))
+    }
+
+    func testParseHTTPProxyAndDeviceDetails() {
+        XCTAssertEqual(ADBService.parseHTTPProxy(httpProxy: "192.168.31.136:8888", host: nil, port: nil), "192.168.31.136:8888")
+        XCTAssertNil(ADBService.parseHTTPProxy(httpProxy: ":0", host: "", port: "0"))
+        XCTAssertNil(ADBService.parseHTTPProxy(httpProxy: "null", host: "null", port: "null"))
+        XCTAssertEqual(ADBService.parseHTTPProxy(httpProxy: "null", host: "10.0.0.5", port: "9090"), "10.0.0.5:9090")
+
+        let sample = """
+        __MFG__
+        Xiaomi
+        __MOD__
+        M2007J17C
+        __PRX__
+        192.168.31.136:8888
+        __PRXH__
+        192.168.31.136
+        __PRXP__
+        8888
+        """
+        let details = ADBService.parseDeviceDetailsOutput(sample)
+        XCTAssertEqual(details.httpProxy, "192.168.31.136:8888")
+    }
+
+    func testForegroundPackageNameExtraction() {
+        let valid = ADBDevice(serial: "1", state: .device, foregroundActivity: "com.example.shop/com.example.shop.MainActivity")
+        XCTAssertEqual(valid.foregroundPackageName, "com.example.shop")
+
+        let emptyHint = ADBDevice(serial: "2", state: .device, foregroundActivity: "未检测到前台 Activity（可能处于锁屏或桌面）")
+        XCTAssertNil(emptyHint.foregroundPackageName)
+    }
+
+    func testShellQuotingAndDeepLinkParsing() throws {
+        XCTAssertEqual(ADBService.shellSingleQuoted("app://open?a=1&b=2"), "'app://open?a=1&b=2'")
+        XCTAssertEqual(ADBService.shellSingleQuoted("it's"), "'it'\\''s'")
+
+        let okOutput = """
+        Starting: Intent { act=android.intent.action.VIEW dat=myapp://home/... }
+        Status: ok
+        LaunchState: COLD
+        Activity: com.example.app/.HomeActivity
+        TotalTime: 245
+        WaitTime: 251
+        Complete
+        """
+        let parsed = try ADBService.parseDeepLinkLaunchOutput(okOutput, uri: "myapp://home")
+        XCTAssertEqual(parsed.activity, "com.example.app/.HomeActivity")
+        XCTAssertEqual(parsed.totalTimeMs, 245)
+
+        let errorOutput = "Error: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=bad://x }"
+        XCTAssertThrowsError(try ADBService.parseDeepLinkLaunchOutput(errorOutput, uri: "bad://x"))
+    }
+
+    func testParsePackagePaths() {
+        let sample = """
+        package:/data/app/~~abc==/com.demo-1/base.apk
+        package:/data/app/~~abc==/com.demo-1/split_config.arm64_v8a.apk
+        """
+        XCTAssertEqual(
+            ADBService.parsePackagePaths(from: sample),
+            [
+                "/data/app/~~abc==/com.demo-1/base.apk",
+                "/data/app/~~abc==/com.demo-1/split_config.arm64_v8a.apk"
+            ]
+        )
+    }
+
+    func testBuildInputTextShellScript() throws {
+        let script = try ADBService.buildInputTextShellScript(text: "hello world", pressEnter: true)
+        XCTAssertEqual(script, "input text 'hello%sworld' && input keyevent 66")
+
+        let multiLine = try ADBService.buildInputTextShellScript(text: "user\npass'1", pressEnter: false)
+        XCTAssertEqual(multiLine, "input text 'user' && input keyevent 66 && input text 'pass'\\''1'")
+
+        XCTAssertThrowsError(try ADBService.buildInputTextShellScript(text: "你好世界", pressEnter: false))
+    }
+
+    func testSelectBestHostIPv4() {
+        let interfaces = [
+            NetworkInterfaceIPv4(name: "lo0", address: "127.0.0.1"),
+            NetworkInterfaceIPv4(name: "utun3", address: "198.18.0.1"),
+            NetworkInterfaceIPv4(name: "en0", address: "192.168.31.136"),
+            NetworkInterfaceIPv4(name: "en5", address: "10.10.20.8")
+        ]
+        XCTAssertEqual(
+            LocalNetworkService.selectBestHostIPv4(interfaces: interfaces, preferredDeviceIP: "10.10.20.99"),
+            "10.10.20.8"
+        )
+        XCTAssertEqual(
+            LocalNetworkService.selectBestHostIPv4(interfaces: interfaces, preferredDeviceIP: "192.168.31.25"),
+            "192.168.31.136"
+        )
+        XCTAssertTrue(LocalNetworkService.isSameSubnet24("192.168.31.25", "192.168.31.136"))
+        XCTAssertFalse(LocalNetworkService.isSameSubnet24("192.168.31.25", "10.10.20.8"))
+    }
+
+    func testQRCodeScannerRoundTrip() throws {
+        let payload = "https://example.com/deeplink?id=123&tab=home"
+        guard let filter = CIFilter(name: "CIQRCodeGenerator") else {
+            XCTFail("缺少 CIQRCodeGenerator 滤镜")
+            return
+        }
+        filter.setValue(Data(payload.utf8), forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let outputImage = filter.outputImage else {
+            XCTFail("生成二维码失败")
+            return
+        }
+        let scaled = outputImage.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        let context = CIContext()
+        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else {
+            XCTFail("创建 CGImage 失败")
+            return
+        }
+        let nsImage = NSImage(cgImage: cgImage, size: NSSize(width: scaled.extent.width, height: scaled.extent.height))
+        XCTAssertEqual(QRCodeScannerService.decodeQRCode(from: nsImage), payload)
+    }
+
+    func testAppSettingsBackwardCompatibilityAndDeepLinkHistory() throws {
+        let legacyJSON = #"{"customAdbPath":"/opt/homebrew/bin/adb","copyScreenshotToClipboard":false}"#
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.customAdbPath, "/opt/homebrew/bin/adb")
+        XCTAssertFalse(decoded.copyScreenshotToClipboard)
+        XCTAssertEqual(decoded.proxyPort, "8888")
+        XCTAssertEqual(decoded.deepLinkHistory, [])
+        XCTAssertEqual(decoded.apkExportDirectory, AppSettings.defaultScreenshotDirectory)
+
+        let updated = AppSettings.appendingDeepLinkHistory(["a://1", "b://2"], uri: "  a://1  ", limit: 2)
+        XCTAssertEqual(updated, ["a://1", "b://2"])
+        let capped = AppSettings.appendingDeepLinkHistory(updated, uri: "c://3", limit: 2)
+        XCTAssertEqual(capped, ["c://3", "a://1"])
+        XCTAssertFalse(decoded.cleanScreenshotByDefault)
+    }
+
+    func testParseResolutionDensityAndNightMode() {
+        let resInfo = ADBService.parseResolutionInfo(from: "Physical size: 1080x2400\nOverride size: 720x1600")
+        XCTAssertEqual(resInfo.physical, "1080x2400")
+        XCTAssertEqual(resInfo.override, "720x1600")
+        XCTAssertEqual(resInfo.effective, "720x1600")
+
+        let densityInfo = ADBService.parseDensityInfo(from: "Physical density: 440\nOverride density: 480")
+        XCTAssertEqual(densityInfo.physical, 440)
+        XCTAssertEqual(densityInfo.override, 480)
+
+        XCTAssertEqual(ADBService.parseNightMode(from: "Night mode: yes"), .yes)
+        XCTAssertEqual(ADBService.parseNightMode(from: "Night mode: no"), .no)
+        XCTAssertEqual(ADBService.parseNightMode(from: "Night mode: auto"), .auto)
+        XCTAssertEqual(ADBService.parseNightMode(from: "Night mode: custom_schedule"), .auto)
+        XCTAssertNil(ADBService.parseNightMode(from: "unknown output"))
+
+        let detailsSample = """
+        __WMS__
+        Physical size: 1080x2400
+        Override size: 1080x1920
+        __WMD__
+        Physical density: 440
+        Override density: 480
+        __UIM__
+        Night mode: yes
+        """
+        let details = ADBService.parseDeviceDetailsOutput(detailsSample)
+        XCTAssertEqual(details.resolution, "1080x1920")
+        XCTAssertEqual(details.physicalResolution, "1080x2400")
+        XCTAssertEqual(details.overrideResolution, "1080x1920")
+        XCTAssertEqual(details.physicalDensity, 440)
+        XCTAssertEqual(details.overrideDensity, 480)
+        XCTAssertEqual(details.nightMode, .yes)
+    }
+
+    func testDisplayMetricsMathAndOverrideSummary() {
+        XCTAssertEqual(DisplayMetricsMath.computeSmallestWidthDp(width: 1080, height: 2400, densityDpi: 440), 392)
+        XCTAssertEqual(DisplayMetricsMath.computeTargetDensityDpi(width: 1080, height: 2400, smallestWidthDp: 360), 480)
+        XCTAssertEqual(DisplayMetricsMath.computeTargetDensityDpi(width: 1080, height: 2400, smallestWidthDp: 240), 640)
+        XCTAssertNil(DisplayMetricsMath.computeTargetDensityDpi(width: 1080, height: 2400, smallestWidthDp: 100))
+
+        let dev = ADBDevice(
+            serial: "1",
+            state: .device,
+            resolution: "1080x1920",
+            physicalResolution: "1080x2400",
+            overrideResolution: "1080x1920",
+            physicalDensity: 440,
+            overrideDensity: 480
+        )
+        XCTAssertTrue(dev.hasDisplayOverride)
+        XCTAssertEqual(dev.smallestWidthDp, 360)
+        XCTAssertEqual(dev.displayOverrideSummary, "1080×1920 · 360dp (480dpi)")
+
+        let clean = ADBDevice(serial: "2", state: .device, resolution: "1080x2400", physicalResolution: "1080x2400", physicalDensity: 440)
+        XCTAssertFalse(clean.hasDisplayOverride)
+        XCTAssertNil(clean.displayOverrideSummary)
+    }
+
+    func testUnlockPasscodeStoreEncryptionPermissionsAndIsolation() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("adbbar_passcode_test_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = UnlockPasscodeStore(directoryURL: tempDir)
+        let secretA = "246810"
+        let secretB = "ab'cd 99"
+
+        try store.setPasscode(secretA, for: "serial-a")
+        try store.setPasscode(secretB, for: "serial-b")
+
+        // 1. 新实例可正确解密还原，且按设备独立隔离
+        let reloaded = UnlockPasscodeStore(directoryURL: tempDir)
+        XCTAssertEqual(reloaded.passcode(for: "serial-a"), secretA)
+        XCTAssertEqual(reloaded.passcode(for: "serial-b"), secretB)
+        XCTAssertNil(reloaded.passcode(for: "serial-c"))
+        XCTAssertEqual(reloaded.configuredSerials(), Set(["serial-a", "serial-b"]))
+
+        // 2. 磁盘密文文件不得包含明文密码
+        let encURL = tempDir.appendingPathComponent("unlock_passcodes.enc")
+        let keyURL = tempDir.appendingPathComponent("unlock.key")
+        let encData = try Data(contentsOf: encURL)
+        XCTAssertNil(encData.range(of: Data(secretA.utf8)))
+        XCTAssertNil(encData.range(of: Data(secretB.utf8)))
+
+        // 3. 密钥和密文文件权限必须为 0600
+        let encMode = (try FileManager.default.attributesOfItem(atPath: encURL.path)[.posixPermissions] as? NSNumber)?.intValue
+        let keyMode = (try FileManager.default.attributesOfItem(atPath: keyURL.path)[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(encMode, 0o600)
+        XCTAssertEqual(keyMode, 0o600)
+
+        // 4. 校验拒绝空密码和非 ASCII 字符
+        XCTAssertThrowsError(try store.setPasscode("", for: "serial-a"))
+        XCTAssertThrowsError(try store.setPasscode("密码123", for: "serial-a"))
+        XCTAssertThrowsError(try store.setPasscode("1234\n", for: "serial-a"))
+
+        // 5. 移除单台与清空全部（同步清理 unlock.key）
+        try reloaded.removePasscode(for: "serial-a")
+        XCTAssertNil(reloaded.passcode(for: "serial-a"))
+        XCTAssertEqual(reloaded.passcode(for: "serial-b"), secretB)
+        try reloaded.removeAllPasscodes()
+        XCTAssertTrue(reloaded.configuredSerials().isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: encURL.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: keyURL.path))
+
+        // 6. 密钥损坏后重新写入应自动重建密钥自愈
+        try Data("corrupted".utf8).write(to: keyURL)
+        try reloaded.setPasscode("998877", for: "serial-z")
+        XCTAssertEqual(UnlockPasscodeStore(directoryURL: tempDir).passcode(for: "serial-z"), "998877")
+    }
+
+    func testBuildWakeAndUnlockScript() throws {
+        let plain = try ADBService.buildWakeAndUnlockScript(passcode: nil)
+        XCTAssertTrue(plain.contains("input keyevent 224"))
+        XCTAssertFalse(plain.contains("input text"))
+
+        let withPass = try ADBService.buildWakeAndUnlockScript(passcode: "p's 12")
+        XCTAssertTrue(withPass.contains("input keyevent 224"))
+        XCTAssertTrue(withPass.contains("wm dismiss-keyguard"))
+        XCTAssertTrue(withPass.contains("input text 'p'\\''s%s12' && sleep 0.15 && input keyevent 66"))
+
+        // 多行锁屏输出下，必须先匹配 =true 再匹配 =false，防止误跳过密码输入
+        let trueRange = try XCTUnwrap(withPass.range(of: "*showing=true*"))
+        let falseRange = try XCTUnwrap(withPass.range(of: "*showing=false*"))
+        XCTAssertTrue(trueRange.lowerBound < falseRange.lowerBound)
+
+        XCTAssertThrowsError(try ADBService.buildWakeAndUnlockScript(passcode: "中文密码")) { error in
+            XCTAssertFalse(error.localizedDescription.contains("中文密码"))
+        }
+    }
+
+    func testSetHTTPProxyRejectsPortOrWhitespaceInHost() async {
+        do {
+            _ = try await ADBService.setHTTPProxy(adbPath: "/usr/bin/true", serial: "dev-1", host: "192.168.1.1:8888", port: 8888)
+            XCTFail("预期拒绝包含冒号的 host")
+        } catch {}
+
+        do {
+            _ = try await ADBService.setHTTPProxy(adbPath: "/usr/bin/true", serial: "dev-1", host: "192.168.1.1 8888", port: 8888)
+            XCTFail("预期拒绝包含空格的 host")
+        } catch {}
     }
 }
 

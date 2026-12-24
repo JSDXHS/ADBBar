@@ -35,13 +35,25 @@ public struct DeviceCardView: View {
 
             if device.state.isOnline {
                 metadataRow
+                if let proxy = device.httpProxy, !proxy.isEmpty {
+                    DeviceProxyBadgeRow(appState: appState, device: device, proxy: proxy)
+                }
+                if let displaySummary = device.displayOverrideSummary {
+                    DeviceDisplayOverrideBadgeRow(appState: appState, device: device, summary: displaySummary)
+                }
+                if appState.editingPasscodeDeviceSerial == device.serial {
+                    DevicePasscodeEditorRow(appState: appState, device: device)
+                }
                 if let activity = device.foregroundActivity {
-                    foregroundActivityRow(activity)
+                    ForegroundAppCardView(appState: appState, device: device, activity: activity)
                 }
                 if !appState.pendingDroppedFiles.isEmpty {
                     pendingActionBanner
                 }
                 actionButtonsGrid
+                if appState.expandedToolkitSerial == device.serial {
+                    DeviceToolkitDrawerView(appState: appState, device: device)
+                }
             } else {
                 offlineGuidanceRow
             }
@@ -201,15 +213,26 @@ public struct DeviceCardView: View {
             Spacer(minLength: 4)
 
             HStack(spacing: 4) {
+                let hasPasscode = appState.hasUnlockPasscode(for: device.serial)
                 let wakeTitle = device.isShowingLockscreen ? "解锁" : "亮屏"
-                let wakeIcon = device.isShowingLockscreen ? "lock.open" : "sun.max"
+                let wakeIcon: String = {
+                    if device.isShowingLockscreen {
+                        return hasPasscode ? "key.fill" : "lock.open"
+                    }
+                    return "sun.max"
+                }()
                 let wakeHelp: String = {
                     if !device.canWakeOrUnlock {
-                        return "设备当前已亮屏且已解锁"
+                        return "设备当前已亮屏且已解锁（右键可配置解锁密码）"
+                    }
+                    if hasPasscode {
+                        return device.isShowingLockscreen
+                            ? "屏幕已锁屏，点击自动输入本地加密密码解锁（右键可修改）"
+                            : "一键亮屏并自动输入本地加密密码解锁（右键可修改）"
                     }
                     return device.isShowingLockscreen
-                        ? "屏幕已亮但处于锁屏页，点击尝试无密码解锁"
-                        : "一键亮屏（无密码时自动解锁）"
+                        ? "屏幕已亮但处于锁屏页，点击尝试无密码解锁（右键可配置解锁密码）"
+                        : "一键亮屏（无密码时自动解锁；右键可配置解锁密码）"
                 }()
 
                 screenPowerPill(
@@ -221,6 +244,16 @@ public struct DeviceCardView: View {
                     appState.wakeAndUnlockDevice(device)
                 }
                 .help(wakeHelp)
+                .contextMenu {
+                    Button(hasPasscode ? "修改解锁密码…" : "设置解锁密码…") {
+                        appState.beginEditingUnlockPasscode(for: device)
+                    }
+                    if hasPasscode {
+                        Button("清除解锁密码") {
+                            appState.removeUnlockPasscode(for: device.serial, deviceName: device.displayName)
+                        }
+                    }
+                }
 
                 screenPowerPill(
                     title: "熄屏",
@@ -258,32 +291,6 @@ public struct DeviceCardView: View {
         .buttonStyle(.plain)
         .disabled(!isEnabled)
         .fixedSize()
-    }
-
-    private func foregroundActivityRow(_ activity: String) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: "app.dashed")
-                .font(.system(size: 10))
-                .foregroundStyle(.blue)
-            Text(activity)
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(.primary.opacity(0.85))
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer()
-            Button {
-                appState.copyToClipboard(activity, label: "Activity")
-            } label: {
-                Image(systemName: "doc.on.doc")
-                    .font(.system(size: 9.5))
-            }
-            .buttonStyle(.borderless)
-            .help("复制前台 Activity")
-        }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 4)
-        .background(Color.blue.opacity(0.07))
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 
     private var pendingActionBanner: some View {
@@ -333,11 +340,13 @@ public struct DeviceCardView: View {
     }
 
     private var secondaryActionRow: some View {
-        HStack(spacing: 6) {
-            gridActionButton(title: "前台页面", icon: "eye", tint: .primary) {
+        let isToolkitOpen = appState.expandedToolkitSerial == device.serial
+
+        return HStack(spacing: 5) {
+            gridActionButton(title: "前台", icon: "eye", tint: .primary) {
                 appState.inspectForegroundActivity(for: device)
             }
-            .help("获取当前前台 Activity")
+            .help("获取当前前台 Activity 与快捷操作")
 
             if appState.scrcpyPath != nil {
                 gridActionButton(title: "投屏", icon: "play.display", tint: .primary) {
@@ -349,22 +358,51 @@ public struct DeviceCardView: View {
             if device.connectionType == .usb {
                 // WHY: USB 设备始终展示「无线调试」入口，避免详情尚未返回或暂未获取到 IP 时按钮消失让用户误以为功能被移除。
                 let hasIP = device.effectiveIPAddress != nil
-                gridActionButton(title: "无线调试", icon: "wifi", tint: .teal) {
+                gridActionButton(title: "无线", icon: "wifi", tint: .teal) {
                     appState.switchUSBToWireless(for: device)
                 }
                 .opacity(hasIP ? 1.0 : 0.65)
                 .help(hasIP ? "开启无线调试并连接（连接成功后即可拔线）" : "开启无线调试（正在读取 IP 或请先连接同一 Wi-Fi）")
             } else if device.connectionType == .wifi {
-                gridActionButton(title: "断开无线", icon: "wifi.slash", tint: .orange) {
+                gridActionButton(title: "断开", icon: "wifi.slash", tint: .orange) {
                     appState.disconnectWireless(device: device)
                 }
                 .help("断开无线 ADB 连接")
             }
+
+            gridActionButton(
+                title: "联调",
+                icon: "wrench.and.screwdriver",
+                tint: isToolkitOpen ? .accentColor : .primary,
+                background: isToolkitOpen ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06),
+                isBold: isToolkitOpen
+            ) {
+                appState.toggleToolkit(for: device)
+            }
+            .help(isToolkitOpen ? "收起联调工具抽屉" : "展开抓包代理、路由跳转与文本输入工具")
         }
     }
 
     private var moreActionsMenu: some View {
         Menu {
+            Button("纯净截图（伪装满电状态栏）") {
+                appState.takeCleanScreenshot(for: device)
+            }
+            Button(device.nightMode == .yes ? "切换为浅色模式" : "切换为深色模式") {
+                appState.toggleNightMode(for: device)
+            }
+            Button("分辨率与最小宽度…") {
+                appState.openToolkit(for: device, tab: .display)
+            }
+            if device.hasDisplayOverride {
+                Button("重置分辨率与最小宽度") {
+                    appState.resetDisplayOverrides(for: device)
+                }
+            }
+            Button(appState.hasUnlockPasscode(for: device.serial) ? "修改 / 清除解锁密码…" : "设置解锁密码…") {
+                appState.beginEditingUnlockPasscode(for: device)
+            }
+            Divider()
             if device.connectionType == .usb {
                 Button("一键切换无线 ADB 调试") {
                     appState.switchUSBToWireless(for: device)
@@ -383,6 +421,9 @@ public struct DeviceCardView: View {
                 appState.activeView = .settings
             }
             Divider()
+            Button("打开开发者选项") {
+                appState.openDeveloperOptions(device)
+            }
             Button("打开手机系统设置") {
                 appState.openDeviceSettings(device)
             }
@@ -820,7 +861,7 @@ public struct DeviceCardView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 4) {
+            HStack(spacing: 3.5) {
                 Image(systemName: icon)
                     .font(.system(size: 10.5))
                 Text(title)
@@ -829,7 +870,7 @@ public struct DeviceCardView: View {
             }
             .foregroundStyle(tint)
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 4)
             .padding(.vertical, 5.5)
             .background(background)
             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))

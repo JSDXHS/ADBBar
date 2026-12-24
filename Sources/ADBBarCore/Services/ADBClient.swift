@@ -29,7 +29,8 @@ public protocol ADBClientProtocol: Sendable {
         serial: String,
         deviceName: String,
         saveDirectory: String,
-        copyToClipboard: Bool
+        copyToClipboard: Bool,
+        cleanStatusBar: Bool
     ) async throws -> URL
 
     func getForegroundActivity(adbPath: String, serial: String) async throws -> String
@@ -39,9 +40,52 @@ public protocol ADBClientProtocol: Sendable {
     func launchScrcpy(adbPath: String?, scrcpyPath: String, serial: String, deviceName: String) throws
     func reboot(adbPath: String, serial: String, mode: String?) async throws
     func openDeviceSettings(adbPath: String, serial: String) async throws
-    func wakeAndUnlock(adbPath: String, serial: String) async throws
+    func openDeveloperOptions(adbPath: String, serial: String) async throws
+    func wakeAndUnlock(adbPath: String, serial: String, passcode: String?) async throws
     func sleepScreen(adbPath: String, serial: String) async throws
     func restartServer(adbPath: String) async throws
+
+    func forceStopAndRelaunchApp(adbPath: String, serial: String, packageName: String) async throws -> ProcessResult
+    func clearAppData(adbPath: String, serial: String, packageName: String) async throws
+    func openAppDetailsSettings(adbPath: String, serial: String, packageName: String) async throws
+    func simulateBackgroundProcessKill(adbPath: String, serial: String, packageName: String) async throws
+    func extractInstalledAPK(adbPath: String, serial: String, packageName: String, saveDirectory: String) async throws -> ExportedAPKResult
+
+    func setHTTPProxy(adbPath: String, serial: String, host: String, port: Int) async throws -> String
+    func clearHTTPProxy(adbPath: String, serial: String) async throws
+    func openDeepLink(adbPath: String, serial: String, uri: String) async throws -> DeepLinkLaunchResult
+    func inputText(adbPath: String, serial: String, text: String, pressEnter: Bool) async throws
+    func sendKeyEvent(adbPath: String, serial: String, keyCode: Int) async throws
+
+    func setNightMode(adbPath: String, serial: String, mode: DeviceNightMode) async throws
+    func setDisplayResolution(adbPath: String, serial: String, width: Int, height: Int) async throws -> String
+    func resetDisplayResolution(adbPath: String, serial: String) async throws
+    func setDisplayDensity(adbPath: String, serial: String, densityDpi: Int) async throws -> Int
+    func resetDisplayDensity(adbPath: String, serial: String) async throws
+    func resetDisplayOverrides(adbPath: String, serial: String) async throws
+}
+
+public extension ADBClientProtocol {
+    func takeScreenshot(
+        adbPath: String,
+        serial: String,
+        deviceName: String,
+        saveDirectory: String,
+        copyToClipboard: Bool
+    ) async throws -> URL {
+        try await takeScreenshot(
+            adbPath: adbPath,
+            serial: serial,
+            deviceName: deviceName,
+            saveDirectory: saveDirectory,
+            copyToClipboard: copyToClipboard,
+            cleanStatusBar: false
+        )
+    }
+
+    func wakeAndUnlock(adbPath: String, serial: String) async throws {
+        try await wakeAndUnlock(adbPath: adbPath, serial: serial, passcode: nil)
+    }
 }
 
 public protocol ScreenRecordingSessionProtocol: Sendable {
@@ -185,14 +229,16 @@ public struct LiveADBClient: ADBClientProtocol {
         serial: String,
         deviceName: String,
         saveDirectory: String,
-        copyToClipboard: Bool
+        copyToClipboard: Bool,
+        cleanStatusBar: Bool = false
     ) async throws -> URL {
         try await ADBService.takeScreenshot(
             adbPath: adbPath,
             serial: serial,
             deviceName: deviceName,
             saveDirectory: saveDirectory,
-            copyToClipboard: copyToClipboard
+            copyToClipboard: copyToClipboard,
+            cleanStatusBar: cleanStatusBar
         )
     }
 
@@ -224,8 +270,12 @@ public struct LiveADBClient: ADBClientProtocol {
         try await ADBService.openDeviceSettings(adbPath: adbPath, serial: serial)
     }
 
-    public func wakeAndUnlock(adbPath: String, serial: String) async throws {
-        try await ADBService.wakeAndUnlock(adbPath: adbPath, serial: serial)
+    public func openDeveloperOptions(adbPath: String, serial: String) async throws {
+        try await ADBService.openDeveloperOptions(adbPath: adbPath, serial: serial)
+    }
+
+    public func wakeAndUnlock(adbPath: String, serial: String, passcode: String? = nil) async throws {
+        try await ADBService.wakeAndUnlock(adbPath: adbPath, serial: serial, passcode: passcode)
     }
 
     public func sleepScreen(adbPath: String, serial: String) async throws {
@@ -234,6 +284,70 @@ public struct LiveADBClient: ADBClientProtocol {
 
     public func restartServer(adbPath: String) async throws {
         try await ADBService.restartServer(adbPath: adbPath)
+    }
+
+    public func forceStopAndRelaunchApp(adbPath: String, serial: String, packageName: String) async throws -> ProcessResult {
+        try await ADBService.forceStopAndRelaunchApp(adbPath: adbPath, serial: serial, packageName: packageName)
+    }
+
+    public func clearAppData(adbPath: String, serial: String, packageName: String) async throws {
+        try await ADBService.clearAppData(adbPath: adbPath, serial: serial, packageName: packageName)
+    }
+
+    public func openAppDetailsSettings(adbPath: String, serial: String, packageName: String) async throws {
+        try await ADBService.openAppDetailsSettings(adbPath: adbPath, serial: serial, packageName: packageName)
+    }
+
+    public func simulateBackgroundProcessKill(adbPath: String, serial: String, packageName: String) async throws {
+        try await ADBService.simulateBackgroundProcessKill(adbPath: adbPath, serial: serial, packageName: packageName)
+    }
+
+    public func extractInstalledAPK(adbPath: String, serial: String, packageName: String, saveDirectory: String) async throws -> ExportedAPKResult {
+        try await ADBService.extractInstalledAPK(adbPath: adbPath, serial: serial, packageName: packageName, saveDirectory: saveDirectory)
+    }
+
+    public func setHTTPProxy(adbPath: String, serial: String, host: String, port: Int) async throws -> String {
+        try await ADBService.setHTTPProxy(adbPath: adbPath, serial: serial, host: host, port: port)
+    }
+
+    public func clearHTTPProxy(adbPath: String, serial: String) async throws {
+        try await ADBService.clearHTTPProxy(adbPath: adbPath, serial: serial)
+    }
+
+    public func openDeepLink(adbPath: String, serial: String, uri: String) async throws -> DeepLinkLaunchResult {
+        try await ADBService.openDeepLink(adbPath: adbPath, serial: serial, uri: uri)
+    }
+
+    public func inputText(adbPath: String, serial: String, text: String, pressEnter: Bool) async throws {
+        try await ADBService.inputText(adbPath: adbPath, serial: serial, text: text, pressEnter: pressEnter)
+    }
+
+    public func sendKeyEvent(adbPath: String, serial: String, keyCode: Int) async throws {
+        try await ADBService.sendKeyEvent(adbPath: adbPath, serial: serial, keyCode: keyCode)
+    }
+
+    public func setNightMode(adbPath: String, serial: String, mode: DeviceNightMode) async throws {
+        try await ADBService.setNightMode(adbPath: adbPath, serial: serial, mode: mode)
+    }
+
+    public func setDisplayResolution(adbPath: String, serial: String, width: Int, height: Int) async throws -> String {
+        try await ADBService.setDisplayResolution(adbPath: adbPath, serial: serial, width: width, height: height)
+    }
+
+    public func resetDisplayResolution(adbPath: String, serial: String) async throws {
+        try await ADBService.resetDisplayResolution(adbPath: adbPath, serial: serial)
+    }
+
+    public func setDisplayDensity(adbPath: String, serial: String, densityDpi: Int) async throws -> Int {
+        try await ADBService.setDisplayDensity(adbPath: adbPath, serial: serial, densityDpi: densityDpi)
+    }
+
+    public func resetDisplayDensity(adbPath: String, serial: String) async throws {
+        try await ADBService.resetDisplayDensity(adbPath: adbPath, serial: serial)
+    }
+
+    public func resetDisplayOverrides(adbPath: String, serial: String) async throws {
+        try await ADBService.resetDisplayOverrides(adbPath: adbPath, serial: serial)
     }
 }
 

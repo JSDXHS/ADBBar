@@ -43,6 +43,7 @@ public final class AppState {
     public let deviceStore: DeviceStore
     public let transferCoordinator: TransferCoordinator
     public let recordingCoordinator: ScreenRecordingCoordinator
+    public let toolkitCoordinator: DebugToolkitCoordinator
     public let updateController: UpdateController
 
     // MARK: - 全局 UI & 拖拽状态
@@ -68,6 +69,9 @@ public final class AppState {
     public var draggedFileURLs: [URL] = []
     public var pendingDroppedFiles: [URL] = []
     public var hoveredDropTarget: DropTarget?
+    /// 仅记录已加密配置解锁密码的设备序列号，不在可观察状态中保存明文密码。
+    public private(set) var configuredPasscodeSerials: Set<String>
+    public var editingPasscodeDeviceSerial: String?
 
     public var toast: ToastMessage?
     public var adbPath: String?
@@ -106,6 +110,16 @@ public final class AppState {
 
     /// 无线连接成功过的设备地址，最新在前（只读；写入统一走 rememberWirelessIP/removeWirelessIP/clearWirelessIPHistory）。
     public var wirelessIPHistory: [String] { settings.wirelessIPHistory }
+    public var deepLinkHistory: [String] { settings.deepLinkHistory }
+
+    public var expandedToolkitSerial: String? {
+        get { toolkitCoordinator.expandedDeviceSerial }
+        set { toolkitCoordinator.expandedDeviceSerial = newValue }
+    }
+    public var selectedToolkitTab: DeviceToolkitTab {
+        get { toolkitCoordinator.selectedTab }
+        set { toolkitCoordinator.selectedTab = newValue }
+    }
 
     public var deviceTasks: [String: TransferTask] { transferCoordinator.deviceTasks }
     public var activeTaskCount: Int { transferCoordinator.activeTaskCount }
@@ -126,11 +140,13 @@ public final class AppState {
     @ObservationIgnored private var binaryReprobeTask: Task<Void, Never>?
     @ObservationIgnored private var binaryResolveInFlight: Task<Void, Never>?
     @ObservationIgnored private let persistSettings: (AppSettings) -> Void
+    @ObservationIgnored private let passcodeStore: any UnlockPasscodeStoring
 
     public init(
         adbClient: any ADBClientProtocol = LiveADBClient(),
         screenRecorder: any ScreenRecorderProtocol = LiveScreenRecorder(),
         metadataExtractor: any APKMetadataExtracting = LiveAPKMetadataExtractor(),
+        passcodeStore: any UnlockPasscodeStoring = UnlockPasscodeStore(),
         initialSettings: AppSettings? = nil,
         initialHistory: [HistoryRecord]? = nil,
         resolveInitialBinariesSynchronously: Bool = true,
@@ -140,6 +156,8 @@ public final class AppState {
         let loadedSettings = initialSettings ?? AppSettings.load()
         self.settings = loadedSettings
         self.persistSettings = persistSettings
+        self.passcodeStore = passcodeStore
+        self.configuredPasscodeSerials = passcodeStore.configuredSerials()
 
         if resolveInitialBinariesSynchronously {
             self.adbPath = BinaryLocator.locateAdb(customPath: loadedSettings.customAdbPath)
@@ -161,6 +179,12 @@ public final class AppState {
             },
             onWirelessConnected: { address in
                 weakSelf?.rememberWirelessIP(address)
+            },
+            onOnlineSerialsChanged: { onlineSerials in
+                weakSelf?.toolkitCoordinator.collapseToolkitIfNeeded(onlineSerials: onlineSerials)
+                if let editing = weakSelf?.editingPasscodeDeviceSerial, !onlineSerials.contains(editing) {
+                    weakSelf?.editingPasscodeDeviceSerial = nil
+                }
             }
         )
 
@@ -192,6 +216,34 @@ public final class AppState {
             }
         )
 
+        let toolCoordinator = DebugToolkitCoordinator(
+            adbClient: adbClient,
+            adbPathProvider: { weakSelf?.adbPath },
+            settingsProvider: { weakSelf?.settings ?? loadedSettings },
+            updateDeviceProxy: { proxy, serial in
+                weakSelf?.deviceStore.updateDeviceProxy(proxy, for: serial)
+            },
+            updateDeviceNightMode: { mode, serial in
+                weakSelf?.deviceStore.updateDeviceNightMode(mode, for: serial)
+            },
+            updateDeviceDisplayOverrides: { overrideRes, overrideDensity, serial in
+                weakSelf?.deviceStore.updateDeviceDisplayOverrides(
+                    overrideResolution: overrideRes,
+                    overrideDensity: overrideDensity,
+                    for: serial
+                )
+            },
+            takeCleanScreenshotAction: { device in
+                weakSelf?.takeCleanScreenshot(for: device)
+            },
+            onDeepLinkLaunched: { uri in
+                weakSelf?.rememberDeepLink(uri)
+            },
+            showToast: { style, text, actionTitle, actionURL in
+                weakSelf?.showToast(style, text, actionTitle: actionTitle, actionURL: actionURL)
+            }
+        )
+
         let updController = UpdateController(
             showToast: { style, text, actionTitle, actionURL in
                 weakSelf?.showToast(style, text, actionTitle: actionTitle, actionURL: actionURL)
@@ -201,6 +253,7 @@ public final class AppState {
         self.deviceStore = devStore
         self.transferCoordinator = transCoordinator
         self.recordingCoordinator = recCoordinator
+        self.toolkitCoordinator = toolCoordinator
         self.updateController = updController
         weakSelf = self
     }
@@ -408,12 +461,17 @@ public final class AppState {
         transferCoordinator.isHistoryRecordAvailable(record)
     }
 
-    public func takeScreenshot(for device: ADBDevice) {
+    public func takeScreenshot(for device: ADBDevice, cleanStatusBar: Bool? = nil) {
         deviceStore.takeScreenshot(
             for: device,
             saveDirectory: settings.screenshotDirectory,
-            copyToClipboard: settings.copyScreenshotToClipboard
+            copyToClipboard: settings.copyScreenshotToClipboard,
+            cleanStatusBar: cleanStatusBar ?? settings.cleanScreenshotByDefault
         )
+    }
+
+    public func takeCleanScreenshot(for device: ADBDevice) {
+        takeScreenshot(for: device, cleanStatusBar: true)
     }
 
     public func startScreenRecording(for device: ADBDevice) {
@@ -476,6 +534,65 @@ public final class AppState {
         settings.wirelessIPHistory.removeAll { $0 == address }
     }
 
+    public func rememberDeepLink(_ uri: String) {
+        settings.deepLinkHistory = AppSettings.appendingDeepLinkHistory(
+            settings.deepLinkHistory,
+            uri: uri
+        )
+    }
+
+    public func removeDeepLink(_ uri: String) {
+        settings.deepLinkHistory.removeAll { $0 == uri }
+    }
+
+    public func clearDeepLinkHistory() {
+        settings.deepLinkHistory = []
+    }
+
+    public func clearForegroundActivity(for serial: String) {
+        deviceStore.clearForegroundActivity(for: serial)
+    }
+
+    public func toggleToolkit(for device: ADBDevice) {
+        toolkitCoordinator.toggleToolkit(for: device)
+    }
+
+    public func openToolkit(for device: ADBDevice, tab: DeviceToolkitTab) {
+        toolkitCoordinator.openToolkit(for: device, tab: tab)
+    }
+
+    public func toggleNightMode(for device: ADBDevice) {
+        toolkitCoordinator.toggleNightMode(for: device)
+    }
+
+    public func resetDisplayOverrides(for device: ADBDevice) {
+        toolkitCoordinator.resetAllDisplayOverrides(for: device)
+    }
+
+    public func forceRestartApp(packageName: String, on device: ADBDevice) {
+        toolkitCoordinator.forceRestartApp(packageName: packageName, on: device)
+    }
+
+    public func clearAppData(packageName: String, on device: ADBDevice) {
+        toolkitCoordinator.clearAppData(packageName: packageName, on: device)
+    }
+
+    public func openAppDetails(packageName: String, on device: ADBDevice) {
+        toolkitCoordinator.openAppDetails(packageName: packageName, on: device)
+    }
+
+    public func simulateBackgroundKill(packageName: String, on device: ADBDevice) {
+        toolkitCoordinator.simulateBackgroundKill(packageName: packageName, on: device)
+    }
+
+    public func exportInstalledAPK(packageName: String, on device: ADBDevice) {
+        toolkitCoordinator.exportInstalledAPK(packageName: packageName, on: device)
+    }
+
+    public func clearDeviceProxy(for device: ADBDevice) {
+        toolkitCoordinator.clearProxy(for: device)
+    }
+
     public func disconnectWireless(device: ADBDevice) {
         deviceStore.disconnectWireless(device: device)
     }
@@ -488,8 +605,64 @@ public final class AppState {
         deviceStore.openDeviceSettings(device)
     }
 
+    public func openDeveloperOptions(_ device: ADBDevice) {
+        deviceStore.openDeveloperOptions(device)
+    }
+
+    public func hasUnlockPasscode(for serial: String) -> Bool {
+        configuredPasscodeSerials.contains(serial)
+    }
+
+    public func beginEditingUnlockPasscode(for device: ADBDevice) {
+        editingPasscodeDeviceSerial = device.serial
+    }
+
+    public func cancelEditingUnlockPasscode() {
+        editingPasscodeDeviceSerial = nil
+    }
+
+    @discardableResult
+    public func saveUnlockPasscode(_ passcode: String, for device: ADBDevice) -> Bool {
+        do {
+            try passcodeStore.setPasscode(passcode, for: device.serial)
+            configuredPasscodeSerials = passcodeStore.configuredSerials()
+            editingPasscodeDeviceSerial = nil
+            showToast(.success, "已加密保存 \(device.displayName) 的解锁密码")
+            return true
+        } catch {
+            showToast(.warning, error.localizedDescription)
+            return false
+        }
+    }
+
+    public func removeUnlockPasscode(for serial: String, deviceName: String? = nil) {
+        do {
+            try passcodeStore.removePasscode(for: serial)
+            configuredPasscodeSerials = passcodeStore.configuredSerials()
+            if editingPasscodeDeviceSerial == serial {
+                editingPasscodeDeviceSerial = nil
+            }
+            let target = deviceName ?? serial
+            showToast(.info, "已清除 \(target) 的解锁密码")
+        } catch {
+            showToast(.error, "清除解锁密码失败：\(error.localizedDescription)")
+        }
+    }
+
+    public func clearAllUnlockPasscodes() {
+        do {
+            try passcodeStore.removeAllPasscodes()
+            configuredPasscodeSerials = []
+            editingPasscodeDeviceSerial = nil
+            showToast(.info, "已清空全部本地加密解锁密码")
+        } catch {
+            showToast(.error, "清空解锁密码失败：\(error.localizedDescription)")
+        }
+    }
+
     public func wakeAndUnlockDevice(_ device: ADBDevice) {
-        deviceStore.wakeAndUnlockDevice(device)
+        let passcode = passcodeStore.passcode(for: device.serial)
+        deviceStore.wakeAndUnlockDevice(device, passcode: passcode)
     }
 
     public func sleepDeviceScreen(_ device: ADBDevice) {

@@ -115,6 +115,10 @@ public final class FloatingPanelController {
             _ = appState.adbServerError != nil
             _ = appState.deviceTasks.count
             _ = appState.deviceRecordings.count
+            _ = appState.expandedToolkitSerial
+            _ = appState.selectedToolkitTab
+            _ = appState.editingPasscodeDeviceSerial
+            _ = appState.devices.map { ($0.serial, $0.foregroundActivity != nil, $0.httpProxy != nil, $0.hasDisplayOverride) }
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self,

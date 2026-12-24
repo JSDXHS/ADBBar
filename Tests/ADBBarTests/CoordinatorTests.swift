@@ -27,8 +27,33 @@ private final class MockADBClient: ADBClientProtocol, @unchecked Sendable {
 
     private(set) var installedSerials: [String] = []
     private(set) var uninstalledPackages: [String] = []
+    private(set) var lastSetProxy: (host: String, port: Int)?
+    private(set) var clearProxyCallCount = 0
+    private(set) var launchedDeepLinks: [String] = []
+    private(set) var sentTexts: [(text: String, pressEnter: Bool)] = []
+    private(set) var forceRestartedPackages: [String] = []
+    private(set) var clearedDataPackages: [String] = []
+    private(set) var openedDetailsPackages: [String] = []
+    private(set) var bgKilledPackages: [String] = []
+    private(set) var extractedAPKPackages: [String] = []
+    private(set) var lastScreenshotCleanFlag: Bool?
+    private(set) var openDeveloperOptionsCallCount = 0
+    private(set) var lastNightMode: DeviceNightMode?
+    private(set) var lastSetResolution: (width: Int, height: Int)?
+    private(set) var resetResolutionCallCount = 0
+    private(set) var lastSetDensity: Int?
+    private(set) var resetDensityCallCount = 0
+    private(set) var resetDisplayOverridesCallCount = 0
+    private(set) var lastWakePasscodes: [String: String?] = [:]
+    var fetchScreenStateOverride: (@Sendable (String) -> DeviceScreenState)?
+    var listDevicesHandler: (@Sendable () -> [ADBDevice])?
 
-    func listDevices(adbPath: String) async throws -> [ADBDevice] { [] }
+    func listDevices(adbPath: String) async throws -> [ADBDevice] {
+        if let handler = lock.withLock({ listDevicesHandler }) {
+            return handler()
+        }
+        return []
+    }
     func fetchDeviceDetails(adbPath: String, serial: String) async throws -> DeviceDetailsPayload {
         DeviceDetailsPayload(
             manufacturer: "Mock",
@@ -44,7 +69,10 @@ private final class MockADBClient: ADBClientProtocol, @unchecked Sendable {
         )
     }
     func fetchScreenState(adbPath: String, serial: String) async throws -> DeviceScreenState {
-        DeviceScreenState(isScreenOn: true, isKeyguardLocked: false)
+        if let override = lock.withLock({ fetchScreenStateOverride }) {
+            return override(serial)
+        }
+        return DeviceScreenState(isScreenOn: true, isKeyguardLocked: false)
     }
 
     func installAPK(
@@ -88,8 +116,16 @@ private final class MockADBClient: ADBClientProtocol, @unchecked Sendable {
         ProcessResult(terminationStatus: 0, stdout: "Starting", stderr: "", stdoutData: Data())
     }
 
-    func takeScreenshot(adbPath: String, serial: String, deviceName: String, saveDirectory: String, copyToClipboard: Bool) async throws -> URL {
-        URL(fileURLWithPath: "/tmp/mock.png")
+    func takeScreenshot(
+        adbPath: String,
+        serial: String,
+        deviceName: String,
+        saveDirectory: String,
+        copyToClipboard: Bool,
+        cleanStatusBar: Bool
+    ) async throws -> URL {
+        lock.withLock { lastScreenshotCleanFlag = cleanStatusBar }
+        return URL(fileURLWithPath: "/tmp/mock.png")
     }
 
     func getForegroundActivity(adbPath: String, serial: String) async throws -> String { "com.mock/.MainActivity" }
@@ -99,9 +135,92 @@ private final class MockADBClient: ADBClientProtocol, @unchecked Sendable {
     func launchScrcpy(adbPath: String?, scrcpyPath: String, serial: String, deviceName: String) throws {}
     func reboot(adbPath: String, serial: String, mode: String?) async throws {}
     func openDeviceSettings(adbPath: String, serial: String) async throws {}
-    func wakeAndUnlock(adbPath: String, serial: String) async throws {}
+    func openDeveloperOptions(adbPath: String, serial: String) async throws {
+        lock.withLock { openDeveloperOptionsCallCount += 1 }
+    }
+    func wakeAndUnlock(adbPath: String, serial: String, passcode: String?) async throws {
+        lock.withLock { lastWakePasscodes[serial] = passcode }
+    }
     func sleepScreen(adbPath: String, serial: String) async throws {}
     func restartServer(adbPath: String) async throws {}
+
+    func forceStopAndRelaunchApp(adbPath: String, serial: String, packageName: String) async throws -> ProcessResult {
+        lock.withLock { forceRestartedPackages.append(packageName) }
+        return ProcessResult(terminationStatus: 0, stdout: "Starting", stderr: "", stdoutData: Data())
+    }
+
+    func clearAppData(adbPath: String, serial: String, packageName: String) async throws {
+        lock.withLock { clearedDataPackages.append(packageName) }
+    }
+
+    func openAppDetailsSettings(adbPath: String, serial: String, packageName: String) async throws {
+        lock.withLock { openedDetailsPackages.append(packageName) }
+    }
+
+    func simulateBackgroundProcessKill(adbPath: String, serial: String, packageName: String) async throws {
+        lock.withLock { bgKilledPackages.append(packageName) }
+    }
+
+    func extractInstalledAPK(adbPath: String, serial: String, packageName: String, saveDirectory: String) async throws -> ExportedAPKResult {
+        lock.withLock { extractedAPKPackages.append(packageName) }
+        return ExportedAPKResult(
+            packageName: packageName,
+            savedURL: URL(fileURLWithPath: "/tmp/\(packageName).apk"),
+            fileCount: 1,
+            isSplitArchive: false
+        )
+    }
+
+    func setHTTPProxy(adbPath: String, serial: String, host: String, port: Int) async throws -> String {
+        lock.withLock { lastSetProxy = (host, port) }
+        return "\(host):\(port)"
+    }
+
+    func clearHTTPProxy(adbPath: String, serial: String) async throws {
+        lock.withLock { clearProxyCallCount += 1 }
+    }
+
+    func openDeepLink(adbPath: String, serial: String, uri: String) async throws -> DeepLinkLaunchResult {
+        lock.withLock { launchedDeepLinks.append(uri) }
+        return DeepLinkLaunchResult(
+            uri: uri,
+            activity: "com.mock.app/.SchemeActivity",
+            totalTimeMs: 186,
+            rawOutput: "Status: ok\nActivity: com.mock.app/.SchemeActivity\nTotalTime: 186"
+        )
+    }
+
+    func inputText(adbPath: String, serial: String, text: String, pressEnter: Bool) async throws {
+        lock.withLock { sentTexts.append((text, pressEnter)) }
+    }
+
+    func sendKeyEvent(adbPath: String, serial: String, keyCode: Int) async throws {}
+
+    func setNightMode(adbPath: String, serial: String, mode: DeviceNightMode) async throws {
+        lock.withLock { lastNightMode = mode }
+    }
+
+    func setDisplayResolution(adbPath: String, serial: String, width: Int, height: Int) async throws -> String {
+        lock.withLock { lastSetResolution = (width, height) }
+        return "\(width)x\(height)"
+    }
+
+    func resetDisplayResolution(adbPath: String, serial: String) async throws {
+        lock.withLock { resetResolutionCallCount += 1 }
+    }
+
+    func setDisplayDensity(adbPath: String, serial: String, densityDpi: Int) async throws -> Int {
+        lock.withLock { lastSetDensity = densityDpi }
+        return densityDpi
+    }
+
+    func resetDisplayDensity(adbPath: String, serial: String) async throws {
+        lock.withLock { resetDensityCallCount += 1 }
+    }
+
+    func resetDisplayOverrides(adbPath: String, serial: String) async throws {
+        lock.withLock { resetDisplayOverridesCallCount += 1 }
+    }
 }
 
 private final class MockAPKMetadataExtractor: APKMetadataExtracting, @unchecked Sendable {
@@ -202,12 +321,14 @@ final class CoordinatorTests: XCTestCase {
     private func makeTestAppState(
         adbClient: MockADBClient = MockADBClient(),
         recorder: MockScreenRecorder = MockScreenRecorder(),
-        extractor: MockAPKMetadataExtractor = MockAPKMetadataExtractor()
+        extractor: MockAPKMetadataExtractor = MockAPKMetadataExtractor(),
+        passcodeStore: any UnlockPasscodeStoring = InMemoryPasscodeStore()
     ) -> AppState {
         let state = AppState(
             adbClient: adbClient,
             screenRecorder: recorder,
             metadataExtractor: extractor,
+            passcodeStore: passcodeStore,
             initialSettings: AppSettings(enableNotifications: false),
             initialHistory: [],
             resolveInitialBinariesSynchronously: false,
@@ -442,5 +563,229 @@ final class CoordinatorTests: XCTestCase {
         state.handlePanelDragUpdated(urls: [fileURL], locationInPanel: CGPoint(x: 300, y: 300))
         XCTAssertEqual(changeCounter.value, 1)
         XCTAssertNil(state.hoveredDropTarget)
+    }
+
+    func testToolkitProxyEnableAndClearSyncsDeviceState() async {
+        let adbClient = MockADBClient()
+        let state = makeTestAppState(adbClient: adbClient)
+        defer { state.stop() }
+
+        let dev = ADBDevice(serial: "proxy-1", state: .device, model: "Mi", ipAddress: "192.168.31.25")
+        state.deviceStore.devices = [dev]
+
+        state.toolkitCoordinator.enableProxy(for: dev, host: "192.168.31.136", port: "8888")
+        await waitUntil { state.deviceStore.devices.first?.httpProxy == "192.168.31.136:8888" }
+        XCTAssertEqual(adbClient.lastSetProxy?.host, "192.168.31.136")
+        XCTAssertEqual(adbClient.lastSetProxy?.port, 8888)
+
+        state.clearDeviceProxy(for: state.deviceStore.devices[0])
+        await waitUntil { state.deviceStore.devices.first?.httpProxy == nil }
+        XCTAssertEqual(adbClient.clearProxyCallCount, 1)
+    }
+
+    func testToolkitDeepLinkRecordsHistoryAndTiming() async {
+        let adbClient = MockADBClient()
+        let state = makeTestAppState(adbClient: adbClient)
+        defer { state.stop() }
+
+        let dev = ADBDevice(serial: "dl-1", state: .device, model: "Pixel")
+        state.deviceStore.devices = [dev]
+
+        state.toolkitCoordinator.openDeepLink(for: dev, uri: "myapp://detail?id=42&from=push")
+        await waitUntil { state.toolkitCoordinator.lastDeepLinkResults["dl-1"] != nil }
+
+        XCTAssertEqual(adbClient.launchedDeepLinks, ["myapp://detail?id=42&from=push"])
+        XCTAssertEqual(state.deepLinkHistory, ["myapp://detail?id=42&from=push"])
+        XCTAssertEqual(state.toolkitCoordinator.lastDeepLinkResults["dl-1"]?.totalTimeMs, 186)
+        XCTAssertEqual(state.toolkitCoordinator.lastDeepLinkResults["dl-1"]?.activity, "com.mock.app/.SchemeActivity")
+    }
+
+    func testToolkitForegroundAppActions() async {
+        let adbClient = MockADBClient()
+        let state = makeTestAppState(adbClient: adbClient)
+        defer { state.stop() }
+
+        let dev = ADBDevice(serial: "fg-1", state: .device, model: "OnePlus", foregroundActivity: "com.demo.app/.MainActivity")
+        state.deviceStore.devices = [dev]
+        guard let pkg = dev.foregroundPackageName else {
+            XCTFail("应提取出前台包名")
+            return
+        }
+
+        state.forceRestartApp(packageName: pkg, on: dev)
+        state.clearAppData(packageName: pkg, on: dev)
+        state.openAppDetails(packageName: pkg, on: dev)
+        state.simulateBackgroundKill(packageName: pkg, on: dev)
+        state.exportInstalledAPK(packageName: pkg, on: dev)
+
+        await waitUntil {
+            adbClient.forceRestartedPackages.count == 1 &&
+            adbClient.clearedDataPackages.count == 1 &&
+            adbClient.openedDetailsPackages.count == 1 &&
+            adbClient.bgKilledPackages.count == 1 &&
+            adbClient.extractedAPKPackages.count == 1
+        }
+
+        XCTAssertEqual(adbClient.forceRestartedPackages, ["com.demo.app"])
+        XCTAssertEqual(adbClient.clearedDataPackages, ["com.demo.app"])
+        XCTAssertEqual(adbClient.openedDetailsPackages, ["com.demo.app"])
+        XCTAssertEqual(adbClient.bgKilledPackages, ["com.demo.app"])
+        XCTAssertEqual(adbClient.extractedAPKPackages, ["com.demo.app"])
+    }
+
+    func testDisplayMetricsNightModeCleanScreenshotAndDeveloperOptions() async {
+        let adbClient = MockADBClient()
+        let state = makeTestAppState(adbClient: adbClient)
+        defer { state.stop() }
+
+        let dev = ADBDevice(
+            serial: "disp-1",
+            state: .device,
+            model: "Xiaomi",
+            resolution: "1080x2400",
+            physicalResolution: "1080x2400",
+            physicalDensity: 440,
+            nightMode: .no
+        )
+        state.deviceStore.devices = [dev]
+
+        // 1. 深色模式切换
+        state.toggleNightMode(for: dev)
+        await waitUntil { state.deviceStore.devices.first?.nightMode == .yes }
+        XCTAssertEqual(adbClient.lastNightMode, .yes)
+
+        // 2. 分辨率 & 最小宽度设置与一键重置
+        state.toolkitCoordinator.applyResolution(for: state.deviceStore.devices[0], widthText: "1080", heightText: "1920")
+        await waitUntil { state.deviceStore.devices.first?.overrideResolution == "1080x1920" }
+        XCTAssertEqual(adbClient.lastSetResolution?.width, 1080)
+        XCTAssertEqual(adbClient.lastSetResolution?.height, 1920)
+        XCTAssertEqual(state.deviceStore.devices.first?.resolution, "1080x1920")
+
+        state.toolkitCoordinator.applySmallestWidth(for: state.deviceStore.devices[0], swText: "360")
+        await waitUntil { state.deviceStore.devices.first?.overrideDensity == 480 }
+        XCTAssertEqual(adbClient.lastSetDensity, 480)
+        XCTAssertTrue(state.deviceStore.devices.first?.hasDisplayOverride == true)
+
+        state.resetDisplayOverrides(for: state.deviceStore.devices[0])
+        await waitUntil { state.deviceStore.devices.first?.hasDisplayOverride == false }
+        XCTAssertEqual(adbClient.resetDisplayOverridesCallCount, 1)
+        XCTAssertEqual(state.deviceStore.devices.first?.resolution, "1080x2400")
+
+        // 3. 纯净截图与开发者选项
+        state.takeCleanScreenshot(for: state.deviceStore.devices[0])
+        state.openDeveloperOptions(state.deviceStore.devices[0])
+        await waitUntil {
+            adbClient.lastScreenshotCleanFlag == true && adbClient.openDeveloperOptionsCallCount == 1
+        }
+        XCTAssertEqual(adbClient.lastScreenshotCleanFlag, true)
+        XCTAssertEqual(adbClient.openDeveloperOptionsCallCount, 1)
+    }
+
+    func testPerDeviceUnlockPasscodeIsolationAndNoPlaintextToast() async {
+        let adbClient = MockADBClient()
+        let store = InMemoryPasscodeStore()
+        let state = makeTestAppState(adbClient: adbClient, passcodeStore: store)
+        defer { state.stop() }
+
+        let devA = ADBDevice(serial: "dev-a", state: .device, model: "PhoneA", isScreenOn: false, isKeyguardLocked: true)
+        let devB = ADBDevice(serial: "dev-b", state: .device, model: "PhoneB", isScreenOn: false, isKeyguardLocked: true)
+        state.deviceStore.devices = [devA, devB]
+
+        let secret = "739154"
+        XCTAssertTrue(state.saveUnlockPasscode(secret, for: devA))
+        XCTAssertTrue(state.hasUnlockPasscode(for: "dev-a"))
+        XCTAssertFalse(state.hasUnlockPasscode(for: "dev-b"))
+        XCTAssertFalse(state.toast?.text.contains(secret) ?? false)
+
+        // devA 应带上密码，devB 未配置密码应传 nil（A3 隔离）
+        state.wakeAndUnlockDevice(devA)
+        state.wakeAndUnlockDevice(devB)
+        await waitUntil {
+            adbClient.lastWakePasscodes.keys.contains("dev-a") &&
+            adbClient.lastWakePasscodes.keys.contains("dev-b")
+        }
+        XCTAssertEqual(adbClient.lastWakePasscodes["dev-a"] ?? nil, secret)
+        XCTAssertNil(adbClient.lastWakePasscodes["dev-b"] ?? nil)
+        XCTAssertFalse(state.toast?.text.contains(secret) ?? false)
+
+        // 移除密码后不再传入
+        state.removeUnlockPasscode(for: "dev-a", deviceName: devA.displayName)
+        XCTAssertFalse(state.hasUnlockPasscode(for: "dev-a"))
+        state.wakeAndUnlockDevice(devA)
+        await waitUntil {
+            (adbClient.lastWakePasscodes["dev-a"] ?? "sentinel") == nil
+        }
+        XCTAssertNil(adbClient.lastWakePasscodes["dev-a"] ?? nil)
+    }
+
+    func testReviewRegressionsProxySplitSwitchDeviceAndOfflineCollapse() async {
+        let adbClient = MockADBClient()
+        let state = makeTestAppState(adbClient: adbClient)
+        defer { state.stop() }
+
+        let devA = ADBDevice(
+            serial: "reg-a",
+            state: .device,
+            model: "A",
+            resolution: "1080x2400",
+            physicalResolution: "1080x2400",
+            physicalDensity: 440
+        )
+        let devB = ADBDevice(serial: "reg-b", state: .device, model: "B")
+        state.deviceStore.devices = [devA, devB]
+
+        // 1. 代理 host 含 host:port 自动拆分避免双冒号
+        state.toolkitCoordinator.enableProxy(for: devA, host: "192.168.31.136:9090", port: nil)
+        await waitUntil { state.deviceStore.devices.first?.httpProxy == "192.168.31.136:9090" }
+        XCTAssertEqual(adbClient.lastSetProxy?.host, "192.168.31.136")
+        XCTAssertEqual(adbClient.lastSetProxy?.port, 9090)
+
+        // 2. 切换至暂无分辨率详情的设备 B 时应清空旧输入
+        state.openToolkit(for: devA, tab: .display)
+        XCTAssertEqual(state.toolkitCoordinator.resolutionWidthInput, "1080")
+        XCTAssertEqual(state.toolkitCoordinator.smallestWidthInput, "392")
+        state.openToolkit(for: devB, tab: .display)
+        XCTAssertEqual(state.toolkitCoordinator.resolutionWidthInput, "")
+        XCTAssertEqual(state.toolkitCoordinator.resolutionHeightInput, "")
+        XCTAssertEqual(state.toolkitCoordinator.smallestWidthInput, "")
+
+        // 3. 设备离线刷新后自动收起展开的抽屉和密码编辑条
+        state.beginEditingUnlockPasscode(for: devB)
+        XCTAssertEqual(state.expandedToolkitSerial, "reg-b")
+        XCTAssertEqual(state.editingPasscodeDeviceSerial, "reg-b")
+
+        adbClient.listDevicesHandler = { [devA] }
+        state.refreshDevices(forceDetails: false)
+        await waitUntil {
+            state.expandedToolkitSerial == nil && state.editingPasscodeDeviceSerial == nil
+        }
+        XCTAssertNil(state.expandedToolkitSerial)
+        XCTAssertNil(state.editingPasscodeDeviceSerial)
+    }
+}
+
+private final class InMemoryPasscodeStore: UnlockPasscodeStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String: String] = [:]
+
+    func passcode(for serial: String) -> String? {
+        lock.withLock { storage[serial] }
+    }
+
+    func configuredSerials() -> Set<String> {
+        lock.withLock { Set(storage.keys) }
+    }
+
+    func setPasscode(_ passcode: String, for serial: String) throws {
+        let valid = try UnlockPasscodeStore.validatePasscode(passcode)
+        lock.withLock { storage[serial] = valid }
+    }
+
+    func removePasscode(for serial: String) throws {
+        lock.withLock { _ = storage.removeValue(forKey: serial) }
+    }
+
+    func removeAllPasscodes() throws {
+        lock.withLock { storage.removeAll() }
     }
 }

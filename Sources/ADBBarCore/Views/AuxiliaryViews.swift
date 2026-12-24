@@ -371,6 +371,30 @@ public struct SettingsView: View {
 
                     Toggle("截图同时写入剪贴板", isOn: $appState.settings.copyScreenshotToClipboard)
                         .font(.system(size: 11.5))
+
+                    Toggle("截图默认开启纯净状态栏（Demo Mode）", isOn: $appState.settings.cleanScreenshotByDefault)
+                        .font(.system(size: 11.5))
+
+                    Text("部分定制 ROM 可能忽略系统 Demo Mode 广播，不影响正常截图。")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+
+                    Divider().padding(.vertical, 2)
+
+                    HStack {
+                        Text("APK 提取保存目录")
+                            .font(.system(size: 11))
+                        Spacer()
+                        Button("选目录") {
+                            pickDirectory { path in
+                                appState.settings.apkExportDirectory = path
+                            }
+                        }
+                        .controlSize(.mini)
+                    }
+                    TextField("~/Desktop", text: $appState.settings.apkExportDirectory)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11, design: .monospaced))
                 }
 
                 sectionBox(title: "屏幕录制 (Record Screen)") {
@@ -457,6 +481,26 @@ public struct SettingsView: View {
                     ))
                     .font(.system(size: 11.5))
                     .disabled(!LaunchAtLoginService.canConfigure)
+                }
+
+                sectionBox(title: "设备解锁密码") {
+                    HStack(spacing: 8) {
+                        let count = appState.configuredPasscodeSerials.count
+                        Text(count > 0 ? "已为 \(count) 台设备配置本地加密密码" : "尚未配置设备解锁密码")
+                            .font(.system(size: 11))
+                            .foregroundStyle(count > 0 ? .primary : .secondary)
+                        Spacer()
+                        if count > 0 {
+                            Button("清空全部") {
+                                appState.clearAllUnlockPasscodes()
+                            }
+                            .controlSize(.mini)
+                        }
+                    }
+                    Text("按设备序列号独立保存，使用 CryptoKit AES-GCM 加密写入本机 Application Support/ADBBar（权限 0600）。请在设备卡片「亮屏」右键或「⋯」菜单中设置。")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 sectionBox(title: "版本与更新") {

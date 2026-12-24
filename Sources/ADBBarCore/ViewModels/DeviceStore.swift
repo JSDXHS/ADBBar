@@ -22,8 +22,10 @@ public final class DeviceStore {
     private let scrcpyPathProvider: () -> String?
     private let ensureBinariesResolved: () async -> Void
     private let showToast: (ToastMessage.Style, String, String?, URL?) -> Void
-    /// 无线连接成功后回调，用于记录历史 IP（由 AppState 注入持久化）。
+    /// 无线连接成功过的设备地址回调，用于记录历史 IP（由 AppState 注入持久化）。
     private let onWirelessConnected: (String) -> Void
+    /// 在线设备集合变化回调，用于收起已离线设备的内联抽屉或密码编辑条。
+    private let onOnlineSerialsChanged: (Set<String>) -> Void
 
     private var tracker: ADBTracker?
     private var refreshTask: Task<Void, Never>?
@@ -32,6 +34,7 @@ public final class DeviceStore {
     private var screenStateTimer: Timer?
     private var detailCache: [String: DeviceDetailsPayload] = [:]
     private var lastDetailFetchAt: [String: Date] = [:]
+    private var screenshotInFlightSerials: Set<String> = []
     private var isDevicesViewVisible = false
 
     public init(
@@ -40,7 +43,8 @@ public final class DeviceStore {
         scrcpyPathProvider: @escaping () -> String?,
         ensureBinariesResolved: @escaping () async -> Void,
         showToast: @escaping (ToastMessage.Style, String, String?, URL?) -> Void,
-        onWirelessConnected: @escaping (String) -> Void = { _ in }
+        onWirelessConnected: @escaping (String) -> Void = { _ in },
+        onOnlineSerialsChanged: @escaping (Set<String>) -> Void = { _ in }
     ) {
         self.adbClient = adbClient
         self.adbPathProvider = adbPathProvider
@@ -48,6 +52,7 @@ public final class DeviceStore {
         self.ensureBinariesResolved = ensureBinariesResolved
         self.showToast = showToast
         self.onWirelessConnected = onWirelessConnected
+        self.onOnlineSerialsChanged = onOnlineSerialsChanged
     }
 
     public func start(startTracker: Bool = true) {
@@ -105,6 +110,7 @@ public final class DeviceStore {
                 guard let resolved = self.adbPathProvider() else {
                     self.devices = []
                     self.adbServerError = "未检测到 adb 工具，请在设置中配置路径"
+                    self.onOnlineSerialsChanged([])
                     return
                 }
                 self.performRefresh(adbPath: resolved, forceDetails: forceDetails)
@@ -128,13 +134,25 @@ public final class DeviceStore {
                 for idx in listed.indices {
                     let serial = listed[idx].serial
                     if listed[idx].state.isOnline {
-                        if let cached = self.detailCache[serial] {
+                        let cached = self.detailCache[serial]
+                        if let cached {
                             self.applyDetails(cached, to: &listed[idx])
                         }
                         if let existing = self.devices.first(where: { $0.serial == serial }) {
+                            // foregroundActivity 不在 detailCache 中，始终保留避免闪烁
                             listed[idx].foregroundActivity = existing.foregroundActivity
-                            if listed[idx].isScreenOn == nil { listed[idx].isScreenOn = existing.isScreenOn }
-                            if listed[idx].isKeyguardLocked == nil { listed[idx].isKeyguardLocked = existing.isKeyguardLocked }
+                            // WHY: 仅当 detailCache 缺失时才从旧列表回填详情字段；
+                            // 否则已通过 clearProxy/resetDisplay 主动置空的缓存值会被旧 existing 重新写活。
+                            if cached == nil {
+                                listed[idx].httpProxy = existing.httpProxy
+                                listed[idx].physicalResolution = existing.physicalResolution
+                                listed[idx].overrideResolution = existing.overrideResolution
+                                listed[idx].physicalDensity = existing.physicalDensity
+                                listed[idx].overrideDensity = existing.overrideDensity
+                                listed[idx].nightMode = existing.nightMode
+                                listed[idx].isScreenOn = existing.isScreenOn
+                                listed[idx].isKeyguardLocked = existing.isKeyguardLocked
+                            }
                         }
                     } else {
                         self.detailCache.removeValue(forKey: serial)
@@ -145,6 +163,7 @@ public final class DeviceStore {
                 self.devices = listed
                 self.adbServerError = nil
                 self.isRefreshingDevices = false
+                self.onOnlineSerialsChanged(Set(listed.filter(\.state.isOnline).map(\.serial)))
 
                 await self.fetchMissingOrStaleDetails(adbPath: adbPath, force: forceDetails)
             } catch is CancellationError {
@@ -158,25 +177,41 @@ public final class DeviceStore {
 
     // MARK: - 设备快捷操作
 
-    public func takeScreenshot(for device: ADBDevice, saveDirectory: String, copyToClipboard: Bool) {
+    public func takeScreenshot(
+        for device: ADBDevice,
+        saveDirectory: String,
+        copyToClipboard: Bool,
+        cleanStatusBar: Bool = false
+    ) {
         guard let adbPath = adbPathProvider() else {
             showToast(.error, "未找到 adb 可执行文件", nil, nil)
+            return
+        }
+        // WHY: 同一设备并发截图（尤其纯净截图 Demo Mode）会互相覆盖 sysui_demo_allowed 原值并提前退出。
+        guard screenshotInFlightSerials.insert(device.serial).inserted else {
+            showToast(.info, "\(device.displayName) 正在截图中，请稍候…", nil, nil)
             return
         }
         let client = adbClient
         Task { [weak self] in
             guard let self else { return }
+            defer { self.screenshotInFlightSerials.remove(device.serial) }
             do {
+                if cleanStatusBar {
+                    self.showToast(.info, "正在切换纯净状态栏并截图…", nil, nil)
+                }
                 let fileURL = try await client.takeScreenshot(
                     adbPath: adbPath,
                     serial: device.serial,
                     deviceName: device.displayName,
                     saveDirectory: saveDirectory,
-                    copyToClipboard: copyToClipboard
+                    copyToClipboard: copyToClipboard,
+                    cleanStatusBar: cleanStatusBar
                 )
+                let prefix = cleanStatusBar ? "已纯净截图" : "已截图"
                 let tip = copyToClipboard
-                    ? "已截图并复制到剪贴板：\(fileURL.lastPathComponent)"
-                    : "已保存截图：\(fileURL.lastPathComponent)"
+                    ? "\(prefix)并复制到剪贴板：\(fileURL.lastPathComponent)"
+                    : "\(prefix)并保存：\(fileURL.lastPathComponent)"
                 self.showToast(.success, tip, "在 Finder 中显示", fileURL)
             } catch {
                 self.showToast(.error, "截图失败：\(error.localizedDescription)", nil, nil)
@@ -345,7 +380,7 @@ public final class DeviceStore {
         }
     }
 
-    public func wakeAndUnlockDevice(_ device: ADBDevice) {
+    public func openDeveloperOptions(_ device: ADBDevice) {
         guard let adbPath = adbPathProvider() else {
             showToast(.error, "未找到 adb 可执行文件", nil, nil)
             return
@@ -354,10 +389,41 @@ public final class DeviceStore {
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await client.wakeAndUnlock(adbPath: adbPath, serial: device.serial)
-                self.showToast(.success, "已亮屏并尝试解锁 \(device.displayName)", nil, nil)
-                try? await Task.sleep(nanoseconds: 350_000_000)
-                self.refreshScreenState(for: device.serial)
+                try await client.openDeveloperOptions(adbPath: adbPath, serial: device.serial)
+                self.showToast(.info, "已在 \(device.displayName) 打开开发者选项", nil, nil)
+            } catch {
+                self.showToast(.warning, "打开开发者选项失败：\(error.localizedDescription)", nil, nil)
+            }
+        }
+    }
+
+    public func wakeAndUnlockDevice(_ device: ADBDevice, passcode: String? = nil) {
+        guard let adbPath = adbPathProvider() else {
+            showToast(.error, "未找到 adb 可执行文件", nil, nil)
+            return
+        }
+        let client = adbClient
+        let hasPasscode = passcode?.isEmpty == false
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await client.wakeAndUnlock(adbPath: adbPath, serial: device.serial, passcode: passcode)
+                let delayNs: UInt64 = hasPasscode ? 500_000_000 : 350_000_000
+                try? await Task.sleep(nanoseconds: delayNs)
+                if let state = try? await client.fetchScreenState(adbPath: adbPath, serial: device.serial) {
+                    self.applyScreenState(state, toSerial: device.serial)
+                    if hasPasscode {
+                        if state.isKeyguardLocked == true {
+                            self.showToast(.warning, "已尝试输入密码，但 \(device.displayName) 仍处于锁屏（请核对密码或开启「USB 调试（安全设置）」）", nil, nil)
+                        } else {
+                            self.showToast(.success, "已亮屏并自动解锁 \(device.displayName)", nil, nil)
+                        }
+                    } else {
+                        self.showToast(.success, "已亮屏并尝试解锁 \(device.displayName)", nil, nil)
+                    }
+                } else {
+                    self.showToast(.success, hasPasscode ? "已亮屏并尝试自动解锁 \(device.displayName)" : "已亮屏并尝试解锁 \(device.displayName)", nil, nil)
+                }
             } catch {
                 self.showToast(.error, "亮屏解锁失败：\(error.localizedDescription)", nil, nil)
             }
@@ -448,6 +514,54 @@ public final class DeviceStore {
         }
     }
 
+    public func updateDeviceProxy(_ proxy: String?, for serial: String) {
+        if let idx = devices.firstIndex(where: { $0.serial == serial }) {
+            devices[idx].httpProxy = proxy
+        }
+        if let old = detailCache[serial] {
+            detailCache[serial] = old.updating(httpProxy: .some(proxy))
+        }
+    }
+
+    public func updateDeviceNightMode(_ mode: DeviceNightMode, for serial: String) {
+        if let idx = devices.firstIndex(where: { $0.serial == serial }) {
+            devices[idx].nightMode = mode
+        }
+        if let old = detailCache[serial] {
+            detailCache[serial] = old.updating(nightMode: .some(mode))
+        }
+    }
+
+    public func updateDeviceDisplayOverrides(
+        overrideResolution: String?? = nil,
+        overrideDensity: Int?? = nil,
+        for serial: String
+    ) {
+        if let idx = devices.firstIndex(where: { $0.serial == serial }) {
+            if let overrideResolution {
+                devices[idx].overrideResolution = overrideResolution
+                devices[idx].resolution = overrideResolution ?? devices[idx].physicalResolution
+            }
+            if let overrideDensity {
+                devices[idx].overrideDensity = overrideDensity
+            }
+        }
+        if let old = detailCache[serial] {
+            let nextRes: String?? = overrideResolution.map { $0 ?? old.physicalResolution }
+            detailCache[serial] = old.updating(
+                resolution: nextRes,
+                overrideResolution: overrideResolution,
+                overrideDensity: overrideDensity
+            )
+        }
+    }
+
+    public func clearForegroundActivity(for serial: String) {
+        if let idx = devices.firstIndex(where: { $0.serial == serial }) {
+            devices[idx].foregroundActivity = nil
+        }
+    }
+
     private func applyDetails(_ payload: DeviceDetailsPayload, to device: inout ADBDevice) {
         device.manufacturer = payload.manufacturer
         device.model = payload.model
@@ -456,7 +570,13 @@ public final class DeviceStore {
         device.batteryLevel = payload.batteryLevel
         device.isCharging = payload.isCharging
         device.resolution = payload.resolution
+        device.physicalResolution = payload.physicalResolution
+        device.overrideResolution = payload.overrideResolution
+        device.physicalDensity = payload.physicalDensity
+        device.overrideDensity = payload.overrideDensity
+        device.nightMode = payload.nightMode
         device.ipAddress = payload.ipAddress
+        device.httpProxy = payload.httpProxy
         device.isScreenOn = payload.isScreenOn
         device.isKeyguardLocked = payload.isKeyguardLocked
     }
@@ -535,17 +655,9 @@ public final class DeviceStore {
             }
         }
         if let old = detailCache[serial] {
-            detailCache[serial] = DeviceDetailsPayload(
-                manufacturer: old.manufacturer,
-                model: old.model,
-                androidVersion: old.androidVersion,
-                apiLevel: old.apiLevel,
-                batteryLevel: old.batteryLevel,
-                isCharging: old.isCharging,
-                resolution: old.resolution,
-                ipAddress: old.ipAddress,
-                isScreenOn: state.isScreenOn,
-                isKeyguardLocked: state.isKeyguardLocked
+            detailCache[serial] = old.updating(
+                isScreenOn: .some(state.isScreenOn),
+                isKeyguardLocked: .some(state.isKeyguardLocked)
             )
         }
     }

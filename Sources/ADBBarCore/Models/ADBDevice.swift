@@ -102,7 +102,13 @@ public struct ADBDevice: Identifiable, Equatable, Hashable, Sendable {
     public var batteryLevel: Int?
     public var isCharging: Bool = false
     public var resolution: String?
+    public var physicalResolution: String?
+    public var overrideResolution: String?
+    public var physicalDensity: Int?
+    public var overrideDensity: Int?
+    public var nightMode: DeviceNightMode?
     public var ipAddress: String?
+    public var httpProxy: String?
     public var foregroundActivity: String?
     public var isScreenOn: Bool?
     public var isKeyguardLocked: Bool?
@@ -122,7 +128,13 @@ public struct ADBDevice: Identifiable, Equatable, Hashable, Sendable {
         batteryLevel: Int? = nil,
         isCharging: Bool = false,
         resolution: String? = nil,
+        physicalResolution: String? = nil,
+        overrideResolution: String? = nil,
+        physicalDensity: Int? = nil,
+        overrideDensity: Int? = nil,
+        nightMode: DeviceNightMode? = nil,
         ipAddress: String? = nil,
+        httpProxy: String? = nil,
         foregroundActivity: String? = nil,
         isScreenOn: Bool? = nil,
         isKeyguardLocked: Bool? = nil,
@@ -141,7 +153,13 @@ public struct ADBDevice: Identifiable, Equatable, Hashable, Sendable {
         self.batteryLevel = batteryLevel
         self.isCharging = isCharging
         self.resolution = resolution
+        self.physicalResolution = physicalResolution
+        self.overrideResolution = overrideResolution
+        self.physicalDensity = physicalDensity
+        self.overrideDensity = overrideDensity
+        self.nightMode = nightMode
         self.ipAddress = ipAddress
+        self.httpProxy = httpProxy
         self.foregroundActivity = foregroundActivity
         self.isScreenOn = isScreenOn
         self.isKeyguardLocked = isKeyguardLocked
@@ -150,6 +168,54 @@ public struct ADBDevice: Identifiable, Equatable, Hashable, Sendable {
 
     public var isShowingLockscreen: Bool {
         isScreenOn == true && isKeyguardLocked == true
+    }
+
+    public var hasActiveProxy: Bool {
+        guard let httpProxy else { return false }
+        return !httpProxy.isEmpty
+    }
+
+    public var effectiveDensity: Int? {
+        overrideDensity ?? physicalDensity
+    }
+
+    public var smallestWidthDp: Int? {
+        DisplayMetricsMath.computeSmallestWidthDp(
+            resolution: resolution ?? physicalResolution,
+            densityDpi: effectiveDensity
+        )
+    }
+
+    public var hasDisplayOverride: Bool {
+        overrideResolution != nil || overrideDensity != nil
+    }
+
+    public var displayOverrideSummary: String? {
+        guard hasDisplayOverride else { return nil }
+        var parts: [String] = []
+        if let overrideResolution {
+            parts.append(overrideResolution.replacingOccurrences(of: "x", with: "×"))
+        }
+        if let overrideDensity {
+            if let sw = smallestWidthDp {
+                parts.append("\(sw)dp (\(overrideDensity)dpi)")
+            } else {
+                parts.append("\(overrideDensity)dpi")
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// 从前台 Activity（`pkg/cls`）提取合法包名，过滤提示文案等非组件字符串。
+    public var foregroundPackageName: String? {
+        guard let foregroundActivity else { return nil }
+        let trimmed = foregroundActivity.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let slashIndex = trimmed.firstIndex(of: "/") else { return nil }
+        let pkg = String(trimmed[..<slashIndex])
+        guard !pkg.isEmpty, pkg.contains("."), pkg.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+            return nil
+        }
+        return pkg
     }
 
     public var canWakeOrUnlock: Bool {

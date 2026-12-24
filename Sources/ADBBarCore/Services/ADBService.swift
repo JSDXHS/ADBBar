@@ -19,9 +19,81 @@ public struct DeviceDetailsPayload: Equatable, Sendable {
     public let batteryLevel: Int?
     public let isCharging: Bool
     public let resolution: String?
+    public let physicalResolution: String?
+    public let overrideResolution: String?
+    public let physicalDensity: Int?
+    public let overrideDensity: Int?
+    public let nightMode: DeviceNightMode?
     public let ipAddress: String?
+    public let httpProxy: String?
     public let isScreenOn: Bool?
     public let isKeyguardLocked: Bool?
+
+    public init(
+        manufacturer: String?,
+        model: String?,
+        androidVersion: String?,
+        apiLevel: String?,
+        batteryLevel: Int?,
+        isCharging: Bool,
+        resolution: String?,
+        physicalResolution: String? = nil,
+        overrideResolution: String? = nil,
+        physicalDensity: Int? = nil,
+        overrideDensity: Int? = nil,
+        nightMode: DeviceNightMode? = nil,
+        ipAddress: String?,
+        httpProxy: String? = nil,
+        isScreenOn: Bool?,
+        isKeyguardLocked: Bool?
+    ) {
+        self.manufacturer = manufacturer
+        self.model = model
+        self.androidVersion = androidVersion
+        self.apiLevel = apiLevel
+        self.batteryLevel = batteryLevel
+        self.isCharging = isCharging
+        self.resolution = resolution
+        self.physicalResolution = physicalResolution
+        self.overrideResolution = overrideResolution
+        self.physicalDensity = physicalDensity
+        self.overrideDensity = overrideDensity
+        self.nightMode = nightMode
+        self.ipAddress = ipAddress
+        self.httpProxy = httpProxy
+        self.isScreenOn = isScreenOn
+        self.isKeyguardLocked = isKeyguardLocked
+    }
+
+    /// 局部更新缓存字段，避免未来新增属性时某处手工重建遗漏导致状态被静默清空。
+    public func updating(
+        resolution: String?? = nil,
+        overrideResolution: String?? = nil,
+        overrideDensity: Int?? = nil,
+        nightMode: DeviceNightMode?? = nil,
+        httpProxy: String?? = nil,
+        isScreenOn: Bool?? = nil,
+        isKeyguardLocked: Bool?? = nil
+    ) -> DeviceDetailsPayload {
+        DeviceDetailsPayload(
+            manufacturer: manufacturer,
+            model: model,
+            androidVersion: androidVersion,
+            apiLevel: apiLevel,
+            batteryLevel: batteryLevel,
+            isCharging: isCharging,
+            resolution: resolution ?? self.resolution,
+            physicalResolution: physicalResolution,
+            overrideResolution: overrideResolution ?? self.overrideResolution,
+            physicalDensity: physicalDensity,
+            overrideDensity: overrideDensity ?? self.overrideDensity,
+            nightMode: nightMode ?? self.nightMode,
+            ipAddress: ipAddress,
+            httpProxy: httpProxy ?? self.httpProxy,
+            isScreenOn: isScreenOn ?? self.isScreenOn,
+            isKeyguardLocked: isKeyguardLocked ?? self.isKeyguardLocked
+        )
+    }
 }
 
 public enum ADBServiceError: LocalizedError, Sendable {
@@ -93,7 +165,7 @@ public enum ADBService {
     }
 
     // WHY: 优先查询轻量的 `dumpsys window policy` 获取 KeyguardServiceDelegate，仅当旧机型未命中 `showing=` 时才兜底扫描完整 `dumpsys window`。
-    private static let keyguardProbeSnippet = #"kgd=$(dumpsys window policy 2>/dev/null | grep -A 3 'KeyguardServiceDelegate'); printf '%s\n' "$kgd"; case "$kgd" in *showing=*) ;; *) dumpsys window 2>/dev/null | grep -E 'isKeyguardShowing=|mShowingLockscreen=' | head -n 4 ;; esac"#
+    static let keyguardProbeSnippet = #"kgd=$(dumpsys window policy 2>/dev/null | grep -A 3 'KeyguardServiceDelegate'); printf '%s\n' "$kgd"; case "$kgd" in *showing=*) ;; *) dumpsys window 2>/dev/null | grep -E 'isKeyguardShowing=|mShowingLockscreen=' | head -n 4 ;; esac"#
 
     private static let screenshotTimestampFormatterLock = NSLock()
     private static let screenshotTimestampFormatter: DateFormatter = {
@@ -102,7 +174,7 @@ public enum ADBService {
         return formatter
     }()
 
-    private static func formatScreenshotTimestamp(_ date: Date = Date()) -> String {
+    static func formatScreenshotTimestamp(_ date: Date = Date()) -> String {
         screenshotTimestampFormatterLock.withLock {
             screenshotTimestampFormatter.string(from: date)
         }
@@ -116,11 +188,16 @@ public enum ADBService {
         echo "__VER__"; getprop ro.build.version.release;
         echo "__SDK__"; getprop ro.build.version.sdk;
         echo "__WMS__"; wm size 2>/dev/null;
+        echo "__WMD__"; wm density 2>/dev/null;
+        echo "__UIM__"; cmd uimode night 2>/dev/null;
         echo "__BAT__"; dumpsys battery 2>/dev/null | grep -E 'level:|status:|AC powered|USB powered|Wireless powered';
         echo "__IP__"; ip -f inet addr show wlan0 2>/dev/null | grep 'inet ';
         echo "__IP2__"; ip route 2>/dev/null | grep -E 'src [0-9]' | head -n 1;
         echo "__PWR__"; dumpsys power 2>/dev/null | grep -E 'mWakefulness=|Display Power:';
-        echo "__KGD__"; \(keyguardProbeSnippet)
+        echo "__KGD__"; \(keyguardProbeSnippet);
+        echo "__PRX__"; settings get global http_proxy 2>/dev/null;
+        echo "__PRXH__"; settings get global global_http_proxy_host 2>/dev/null;
+        echo "__PRXP__"; settings get global global_http_proxy_port 2>/dev/null
         """
 
         let result = try await ProcessRunner.run(
@@ -136,7 +213,9 @@ public enum ADBService {
 
     public static func parseDeviceDetailsOutput(_ output: String) -> DeviceDetailsPayload {
         let sections = splitSections(output, markers: [
-            "__MFG__", "__MOD__", "__VER__", "__SDK__", "__WMS__", "__BAT__", "__IP__", "__IP2__", "__PWR__", "__KGD__"
+            "__MFG__", "__MOD__", "__VER__", "__SDK__", "__WMS__", "__WMD__", "__UIM__",
+            "__BAT__", "__IP__", "__IP2__", "__PWR__", "__KGD__",
+            "__PRX__", "__PRXH__", "__PRXP__"
         ])
 
         let mfg = cleanSingleLine(sections["__MFG__"])
@@ -144,12 +223,19 @@ public enum ADBService {
         let ver = cleanSingleLine(sections["__VER__"])
         let sdk = cleanSingleLine(sections["__SDK__"])
 
-        let resolution = parseResolution(from: sections["__WMS__"] ?? "")
+        let resInfo = parseResolutionInfo(from: sections["__WMS__"] ?? "")
+        let densityInfo = parseDensityInfo(from: sections["__WMD__"] ?? "")
+        let nightMode = parseNightMode(from: sections["__UIM__"] ?? "")
         let (batteryLevel, isCharging) = parseBattery(from: sections["__BAT__"] ?? "")
         let ip = parseIPAddress(primary: sections["__IP__"] ?? "", fallbackRoute: sections["__IP2__"] ?? "")
         let screenState = parseScreenState(
             powerOutput: sections["__PWR__"] ?? "",
             keyguardOutput: sections["__KGD__"] ?? ""
+        )
+        let httpProxy = parseHTTPProxy(
+            httpProxy: cleanSingleLine(sections["__PRX__"]),
+            host: cleanSingleLine(sections["__PRXH__"]),
+            port: cleanSingleLine(sections["__PRXP__"])
         )
 
         return DeviceDetailsPayload(
@@ -159,11 +245,43 @@ public enum ADBService {
             apiLevel: sdk,
             batteryLevel: batteryLevel,
             isCharging: isCharging,
-            resolution: resolution,
+            resolution: resInfo.effective,
+            physicalResolution: resInfo.physical,
+            overrideResolution: resInfo.override,
+            physicalDensity: densityInfo.physical,
+            overrideDensity: densityInfo.override,
+            nightMode: nightMode,
             ipAddress: ip,
+            httpProxy: httpProxy,
             isScreenOn: screenState.isScreenOn,
             isKeyguardLocked: screenState.isKeyguardLocked
         )
+    }
+
+    public static func parseHTTPProxy(httpProxy: String?, host: String?, port: String?) -> String? {
+        if let raw = httpProxy?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty,
+           raw.lowercased() != "null",
+           raw != ":0",
+           raw != "0",
+           let colon = raw.lastIndex(of: ":") {
+            let h = String(raw[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let p = String(raw[raw.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !h.isEmpty, let portNum = Int(p), (1...65535).contains(portNum) {
+                return "\(h):\(portNum)"
+            }
+        }
+
+        if let h = host?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !h.isEmpty,
+           h.lowercased() != "null",
+           let p = port?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let portNum = Int(p),
+           (1...65535).contains(portNum) {
+            return "\(h):\(portNum)"
+        }
+
+        return nil
     }
 
     public static func fetchScreenState(adbPath: String, serial: String) async throws -> DeviceScreenState {
@@ -500,219 +618,6 @@ public enum ADBService {
         }?.component
     }
 
-    // MARK: - 快捷工具
-
-    public static func takeScreenshot(
-        adbPath: String,
-        serial: String,
-        deviceName: String,
-        saveDirectory: String,
-        copyToClipboard: Bool
-    ) async throws -> URL {
-        let result = try await ProcessRunner.run(
-            executablePath: adbPath,
-            arguments: ["-s", serial, "exec-out", "screencap", "-p"],
-            timeout: 20,
-            decodeText: false
-        )
-        guard result.isSuccess, !result.stdoutData.isEmpty else {
-            let err = result.combinedOutput.isEmpty ? "截图数据为空" : result.combinedOutput
-            throw ADBServiceError.commandFailed(err)
-        }
-
-        // GOTCHA: 多屏/折叠屏设备执行 `adb exec-out screencap -p` 时，设备端会把
-        // `[Warning] Multiple displays were found...` 混在 stdout 头部，随后才是 PNG 字节流；
-        // 因此按 PNG 魔数定位并裁剪前缀，而非要求 stdout 必须从字节 0 开始就是 PNG。
-        guard let pngData = extractPNGData(from: result.stdoutData) else {
-            let preview = String(data: result.stdoutData.prefix(200), encoding: .utf8) ?? "非 PNG 输出"
-            throw ADBServiceError.commandFailed("截图失败：\(preview)")
-        }
-
-        let dirPath = (saveDirectory as NSString).expandingTildeInPath
-        let dirURL = URL(fileURLWithPath: dirPath, isDirectory: true)
-        try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
-
-        let safeName = deviceName
-            .replacingOccurrences(of: " ", with: "_")
-            .replacingOccurrences(of: "/", with: "-")
-        let fileName = "ADBShot_\(formatScreenshotTimestamp())_\(safeName).png"
-        let fileURL = dirURL.appendingPathComponent(fileName)
-        try pngData.write(to: fileURL, options: .atomic)
-
-        if copyToClipboard {
-            await MainActor.run {
-                Self.writeScreenshotToPasteboard(pngData, pasteboard: .general)
-            }
-        }
-
-        return fileURL
-    }
-
-    /// WHY: 只放一份 PNG。`writeObjects([NSImage])` 会把图片写成 tiff + png 多种
-    /// representation，剪贴板查看器据此显示成两张图；直接用 `setData(.png)` 也会被
-    /// AppKit 自动桥接出 tiff。用 `NSPasteboardItem` 只声明 `.png` 一种类型，
-    /// 才能确保剪贴板里始终只有一张图片。兼容绝大多数粘贴目标。
-    public static func writeScreenshotToPasteboard(_ pngData: Data, pasteboard: NSPasteboard) {
-        let item = NSPasteboardItem()
-        item.setData(pngData, forType: .png)
-        pasteboard.clearContents()
-        pasteboard.writeObjects([item])
-    }
-
-    /// 从 screencap 原始输出中提取 PNG 数据，兼容多屏设备在头部输出 `[Warning] ...` 的情况。
-    static func extractPNGData(from rawData: Data) -> Data? {
-        let pngSignature = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-        if rawData.starts(with: pngSignature) {
-            return rawData
-        }
-        guard let range = rawData.range(of: pngSignature) else {
-            return nil
-        }
-        return rawData.subdata(in: range.lowerBound..<rawData.endIndex)
-    }
-
-    public static func getForegroundActivity(adbPath: String, serial: String) async throws -> String {
-        let cmd = """
-        dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp';
-        echo "__ACT__";
-        dumpsys activity activities 2>/dev/null | grep -E 'topResumedActivity|mResumedActivity' | head -n 4
-        """
-        let result = try await ProcessRunner.run(
-            executablePath: adbPath,
-            arguments: ["-s", serial, "shell", cmd],
-            timeout: 10
-        )
-        guard result.isSuccess else {
-            throw ADBServiceError.commandFailed(result.combinedOutput)
-        }
-        return parseForegroundActivity(from: result.stdout) ?? "未检测到前台 Activity（可能处于锁屏或桌面）"
-    }
-
-    public static func parseForegroundActivity(from output: String) -> String? {
-        let pattern = #"([a-zA-Z0-9_\.]+/[a-zA-Z0-9_\.$]+)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-
-        for rawLine in output.components(separatedBy: .newlines) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            if line.isEmpty || line.contains("=null") { continue }
-            if let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-               let range = Range(match.range(at: 1), in: line) {
-                return String(line[range])
-            }
-        }
-        return nil
-    }
-
-    public static func enableWirelessDebugging(adbPath: String, serial: String, ipAddress: String, port: Int = 5555) async throws -> String {
-        let tcpResult = try await ProcessRunner.run(
-            executablePath: adbPath,
-            arguments: ["-s", serial, "tcpip", "\(port)"],
-            timeout: 15
-        )
-        guard tcpResult.isSuccess else {
-            throw ADBServiceError.commandFailed(tcpResult.combinedOutput)
-        }
-
-        // WHY: 设备切换 adbd 到 tcpip 模式需要短暂重启守护进程，立即 connect 容易偶发连接被拒。
-        try? await Task.sleep(nanoseconds: 1_200_000_000)
-
-        let target = "\(ipAddress):\(port)"
-        return try await connectWireless(adbPath: adbPath, address: target)
-    }
-
-    public static func connectWireless(adbPath: String, address: String) async throws -> String {
-        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            throw ADBServiceError.commandFailed("请输入 IP 地址")
-        }
-        let target = trimmed.contains(":") ? trimmed : "\(trimmed):5555"
-        let result = try await ProcessRunner.run(
-            executablePath: adbPath,
-            arguments: ["connect", target],
-            timeout: 15
-        )
-        let output = result.combinedOutput
-        if !result.isSuccess || output.lowercased().contains("failed") || output.lowercased().contains("cannot connect") || output.lowercased().contains("unable to connect") {
-            throw ADBServiceError.commandFailed(output.isEmpty ? "无法连接到 \(target)" : output)
-        }
-        return target
-    }
-
-    public static func disconnectWireless(adbPath: String, serial: String) async throws {
-        let result = try await ProcessRunner.run(
-            executablePath: adbPath,
-            arguments: ["disconnect", serial],
-            timeout: 10
-        )
-        if !result.isSuccess {
-            throw ADBServiceError.commandFailed(result.combinedOutput)
-        }
-    }
-
-    public static func launchScrcpy(adbPath: String?, scrcpyPath: String, serial: String, deviceName: String) throws {
-        let env = BinaryLocator.environmentWithBinaryPaths(adbPath: adbPath, scrcpyPath: scrcpyPath)
-        try ProcessRunner.launchDetached(
-            executablePath: scrcpyPath,
-            arguments: ["-s", serial, "--window-title", deviceName],
-            environment: env
-        )
-    }
-
-    public static func reboot(adbPath: String, serial: String, mode: String? = nil) async throws {
-        var args = ["-s", serial, "reboot"]
-        if let mode, !mode.isEmpty {
-            args.append(mode)
-        }
-        let result = try await ProcessRunner.run(executablePath: adbPath, arguments: args, timeout: 15)
-        if !result.isSuccess {
-            throw ADBServiceError.commandFailed(result.combinedOutput)
-        }
-    }
-
-    public static func openDeviceSettings(adbPath: String, serial: String) async throws {
-        let result = try await ProcessRunner.run(
-            executablePath: adbPath,
-            arguments: ["-s", serial, "shell", "am", "start", "-a", "android.settings.SETTINGS"],
-            timeout: 10
-        )
-        if !result.isSuccess {
-            throw ADBServiceError.commandFailed(result.combinedOutput)
-        }
-    }
-
-    public static func wakeAndUnlock(adbPath: String, serial: String) async throws {
-        // WHY: 224 (KEYCODE_WAKEUP) 幂等唤醒屏幕，已亮屏时不会误熄屏；
-        // `wm dismiss-keyguard` 在无锁屏密码时直接进入桌面，有密码时唤起解锁输入页。
-        let result = try await ProcessRunner.run(
-            executablePath: adbPath,
-            arguments: ["-s", serial, "shell", "input keyevent 224 && sleep 0.2 && (wm dismiss-keyguard 2>/dev/null || true)"],
-            timeout: 10
-        )
-        if !result.isSuccess {
-            throw ADBServiceError.commandFailed(result.combinedOutput)
-        }
-    }
-
-    public static func sleepScreen(adbPath: String, serial: String) async throws {
-        // WHY: 223 (KEYCODE_SLEEP) 幂等休眠熄屏，避免使用 26 (KEYCODE_POWER) 在已熄屏时误亮屏。
-        let result = try await ProcessRunner.run(
-            executablePath: adbPath,
-            arguments: ["-s", serial, "shell", "input", "keyevent", "223"],
-            timeout: 10
-        )
-        if !result.isSuccess {
-            throw ADBServiceError.commandFailed(result.combinedOutput)
-        }
-    }
-
-    public static func restartServer(adbPath: String) async throws {
-        _ = try? await ProcessRunner.run(executablePath: adbPath, arguments: ["kill-server"], timeout: 8)
-        let start = try await ProcessRunner.run(executablePath: adbPath, arguments: ["start-server"], timeout: 15)
-        if !start.isSuccess {
-            throw ADBServiceError.commandFailed(start.combinedOutput)
-        }
-    }
-
     // MARK: - 内部解析辅助
 
     private static func splitSections(_ text: String, markers: [String]) -> [String: String] {
@@ -748,19 +653,49 @@ public enum ADBService {
         return value
     }
 
-    private static func parseResolution(from text: String) -> String? {
-        // 优先 Override size，否则 Physical size
+    public static func parseResolutionInfo(from text: String) -> (effective: String?, physical: String?, override: String?) {
         var physical: String?
+        var override: String?
         for line in text.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if let value = trimmed.splitPrefix("Override size:") {
-                return value.trimmingCharacters(in: .whitespaces)
-            }
-            if let value = trimmed.splitPrefix("Physical size:") {
-                physical = value.trimmingCharacters(in: .whitespaces)
+                let clean = value.trimmingCharacters(in: .whitespaces)
+                if !clean.isEmpty { override = clean }
+            } else if let value = trimmed.splitPrefix("Physical size:") {
+                let clean = value.trimmingCharacters(in: .whitespaces)
+                if !clean.isEmpty { physical = clean }
             }
         }
-        return physical
+        return (override ?? physical, physical, override)
+    }
+
+    public static func parseDensityInfo(from text: String) -> (physical: Int?, override: Int?) {
+        var physical: Int?
+        var override: Int?
+        for line in text.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let value = trimmed.splitPrefix("Override density:"),
+               let dpi = Int(value.trimmingCharacters(in: .whitespaces)) {
+                override = dpi
+            } else if let value = trimmed.splitPrefix("Physical density:"),
+                      let dpi = Int(value.trimmingCharacters(in: .whitespaces)) {
+                physical = dpi
+            }
+        }
+        return (physical, override)
+    }
+
+    public static func parseNightMode(from text: String) -> DeviceNightMode? {
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard let rawValue = line.splitPrefix("night mode:")?.trimmingCharacters(in: .whitespaces) else {
+                continue
+            }
+            if rawValue == "yes" { return .yes }
+            if rawValue == "no" { return .no }
+            if rawValue == "auto" || rawValue.hasPrefix("custom") { return .auto }
+        }
+        return nil
     }
 
     private static func parseBattery(from text: String) -> (Int?, Bool) {
@@ -797,7 +732,7 @@ public enum ADBService {
     }
 }
 
-private extension String {
+extension String {
     func splitPrefix(_ prefix: String) -> String? {
         guard hasPrefix(prefix) else { return nil }
         return String(dropFirst(prefix.count))
