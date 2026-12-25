@@ -4,25 +4,50 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v1.2.0)'
+        required: true
+        type: string
+      runner:
+        description: 'macOS runner label'
+        required: false
+        type: choice
+        default: 'macos-latest'
+        options:
+          - 'macos-latest'
+          - 'macos-26-intel'
+          - 'macos-15-intel'
 
 permissions:
   contents: write
 
 jobs:
   release:
-    runs-on: macos-15
+    # WHY: 默认跟随 GitHub 最新 macos-latest 池；遇到 arm64 容量拥堵时可通过 workflow_dispatch 临时切到 Intel 池。
+    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
+      - name: Validate release tag
+        run: |
+          if [[ "$RELEASE_TAG" != v* ]]; then
+            echo "Error: RELEASE_TAG must start with 'v' (got: '$RELEASE_TAG')" >&2
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
       - name: Run unit tests
         run: swift test
 
       - name: Build arm64 and x86_64 DMGs
-        env:
-          APP_VERSION: ${{ github.ref_name }}
         run: |
-          VERSION="${APP_VERSION#v}"
+          VERSION="${RELEASE_TAG#v}"
           chmod +x scripts/build_app.sh
           APP_VERSION="$VERSION" ./scripts/build_app.sh --arch arm64 --dmg
           APP_VERSION="$VERSION" ./scripts/build_app.sh --arch x86_64 --dmg
@@ -32,7 +57,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="${RELEASE_TAG#v}"
           ARM64_DMG="build/ADBBar-${VERSION}-arm64.dmg"
           X64_DMG="build/ADBBar-${VERSION}-x86_64.dmg"
           SUMS_FILE="build/SHA256SUMS.txt"
@@ -66,12 +91,12 @@ jobs:
           fi
 
           if [ -s "$NOTES_FILE" ]; then
-            gh release create "${GITHUB_REF_NAME}" "$ARM64_DMG" "$X64_DMG" "$SUMS_FILE" \
-              --title "ADBBar ${GITHUB_REF_NAME}" \
+            gh release create "${RELEASE_TAG}" "$ARM64_DMG" "$X64_DMG" "$SUMS_FILE" \
+              --title "ADBBar ${RELEASE_TAG}" \
               --notes-file "$NOTES_FILE"
           else
             echo "::warning::No matching section for ${VERSION} in CHANGELOG.md/CHANGELOG_CN.md; falling back to --generate-notes."
-            gh release create "${GITHUB_REF_NAME}" "$ARM64_DMG" "$X64_DMG" "$SUMS_FILE" \
-              --title "ADBBar ${GITHUB_REF_NAME}" \
+            gh release create "${RELEASE_TAG}" "$ARM64_DMG" "$X64_DMG" "$SUMS_FILE" \
+              --title "ADBBar ${RELEASE_TAG}" \
               --generate-notes
           fi
